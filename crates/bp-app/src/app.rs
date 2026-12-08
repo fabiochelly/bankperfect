@@ -449,6 +449,9 @@ pub struct BankPerfectApp {
     first_frame: bool,
     /// La fenêtre a été adaptée à l'écran (premier affichage).
     window_fitted: bool,
+    /// Taille et position de la session précédente restaurées par eframe :
+    /// ne pas recentrer la fenêtre (elle peut être sur un second écran).
+    window_restored: bool,
     /// Les commandes épinglées ne tiennent pas entre les menus et les
     /// filtres : elles passent dans une barre sous les menus.
     pinned_overflow: bool,
@@ -545,6 +548,7 @@ impl BankPerfectApp {
             interactive: false,
             first_frame: true,
             window_fitted: false,
+            window_restored: crate::window_state_file().is_some_and(|f| f.exists()),
             pinned_overflow: false,
             applied_zoom: None,
             extensions: crate::extensions::engine(None, &[]),
@@ -3664,6 +3668,12 @@ impl BankPerfectApp {
 }
 
 impl eframe::App for BankPerfectApp {
+    /// Seule la fenêtre (taille, position) est retenue par eframe ; l'état
+    /// d'egui (défilements, panneaux repliés…) repart de zéro.
+    fn persist_egui_memory(&self) -> bool {
+        false
+    }
+
     /// Fond transparent si la fenêtre l'est (les panneaux peignent le fond
     /// translucide par-dessus), sinon la couleur du thème.
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
@@ -3779,7 +3789,9 @@ impl BankPerfectApp {
     /// agrandie sinon : sur un portable en 1366 × 768, ou en 1080p à 125 %,
     /// Windows la posait en partie sous la barre des tâches. Elle est aussi
     /// agrandie si elle l'était à la fermeture. Ensuite, l'état agrandi est
-    /// retenu dans les réglages. Sous Wayland, le compositeur place et
+    /// retenu dans les réglages ; taille et position le sont par eframe
+    /// (`window_state_file`), et une fenêtre restaurée n'est pas recentrée.
+    /// Sous Wayland, le compositeur place et
     /// dimensionne lui-même les fenêtres.
     fn fit_window(&mut self, ctx: &egui::Context) {
         if std::env::var_os("WAYLAND_DISPLAY").is_some() {
@@ -3802,7 +3814,9 @@ impl BankPerfectApp {
                 outer.width() + 2.0 * MARGIN <= work.x && outer.height() + 2.0 * MARGIN <= work.y;
             if self.settings.window_maximized || !fits {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
-            } else if outer.max.x > work.x || outer.max.y > work.y || outer.min.y < 0.0 {
+            } else if !self.window_restored
+                && (outer.max.x > work.x || outer.max.y > work.y || outer.min.y < 0.0)
+            {
                 let pos = ((work - outer.size()) / 2.0).max(egui::Vec2::ZERO);
                 ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos.to_pos2()));
             }

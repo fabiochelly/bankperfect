@@ -67,3 +67,10 @@ pub use settings::Settings;
 pub fn translucent_window_setting() -> bool {
     settings::Settings::load().translucent()
 }
+
+/// Fichier où eframe retient la taille et la position de la fenêtre d'une
+/// session à l'autre (dans le dossier de configuration, donc sur la clé en
+/// mode portable).
+pub fn window_state_file() -> Option<std::path::PathBuf> {
+    settings::config_file("fenetre.ron")
+}

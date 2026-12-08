@@ -20,6 +20,10 @@ fn main() -> eframe::Result {
             .with_transparent(translucent)
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([800.0, 500.0]),
+        // Taille et position retenues d'une session à l'autre ; eframe les
+        // ramène sur un écran présent si celui de la dernière fois a disparu.
+        persist_window: true,
+        persistence_path: bankperfect::window_state_file(),
         // Une seule image en attente de présentation : latence minimale.
         wgpu_options: eframe::WgpuConfiguration {
             surface: eframe::SurfaceConfig {

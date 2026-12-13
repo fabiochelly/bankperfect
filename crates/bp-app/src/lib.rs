@@ -60,6 +60,7 @@ mod transfer_ui;
 mod ui_kit;
 
 pub use app::BankPerfectApp;
+pub use grid::HiddenColumns;
 pub use settings::Settings;
 
 /// Le fond translucide est-il demandé dans les réglages (à lire avant de
@@ -68,9 +69,14 @@ pub fn translucent_window_setting() -> bool {
     settings::Settings::load().translucent()
 }
 
-/// Fichier où eframe retient la taille et la position de la fenêtre d'une
-/// session à l'autre (dans le dossier de configuration, donc sur la clé en
-/// mode portable).
-pub fn window_state_file() -> Option<std::path::PathBuf> {
-    settings::config_file("fenetre.ron")
+/// Taille et position de la fenêtre à la dernière fermeture (réglages,
+/// donc sur la clé en mode portable), en points sans le zoom de
+/// l'interface. Sous Wayland, le compositeur place lui-même les fenêtres :
+/// seule la taille est reprise.
+pub fn saved_window_geometry() -> (Option<egui::Pos2>, Option<egui::Vec2>) {
+    let settings = settings::Settings::load();
+    let pos = settings
+        .saved_window_pos()
+        .filter(|_| std::env::var_os("WAYLAND_DISPLAY").is_none());
+    (pos, settings.saved_window_size())
 }

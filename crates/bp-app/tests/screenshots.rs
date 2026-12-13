@@ -2762,3 +2762,68 @@ fn client_options_screenshots() {
         );
     }
 }
+
+/// Colonnes masquées (Affichage › Tableau des opérations, ou clic droit sur
+/// un titre) : la grille se recompose, Solde reste au bord droit.
+#[test]
+#[ignore]
+fn hidden_columns_screenshots() {
+    use bankperfect::HiddenColumns;
+    let cases = [
+        (
+            "61-colonnes-sans-mode-categorie",
+            HiddenColumns {
+                mode: true,
+                category: true,
+                ..Default::default()
+            },
+            true,
+        ),
+        (
+            "62-colonnes-sans-tiers-categorie",
+            HiddenColumns {
+                payee: true,
+                category: true,
+                ..Default::default()
+            },
+            true,
+        ),
+        (
+            "63-colonnes-sans-pointage-date-solde",
+            HiddenColumns {
+                tack: true,
+                date: true,
+                ..Default::default()
+            },
+            false,
+        ),
+    ];
+    for (name, hidden, balance) in cases {
+        let mut settings = bankperfect::Settings::default();
+        settings.hidden_columns = hidden;
+        settings.balance_column = balance;
+        render_with(
+            name,
+            egui::Theme::Light,
+            egui::vec2(1440.0, 900.0),
+            None,
+            settings,
+            |_| {},
+        );
+    }
+    // Clic droit sur un titre : le menu des colonnes.
+    render("64-colonnes-clic-droit", egui::Theme::Dark, |h| {
+        let title = h.get_by_label("Montant").rect().center();
+        h.event(egui::Event::PointerMoved(title));
+        h.run_steps(1);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos: title,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.run_steps(1);
+        }
+    });
+}

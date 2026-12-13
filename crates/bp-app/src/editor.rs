@@ -55,6 +55,20 @@ pub struct Editor {
     auto_category: Option<u32>,
     /// Message de la baguette magique (rien à proposer).
     category_hint: Option<String>,
+    /// Compte de l'opération (pré-remplissage depuis son historique).
+    account: usize,
+    /// Ce que le pré-remplissage a mis dans la saisie, retiré si un autre
+    /// tiers est choisi et que l'utilisateur n'y a pas touché.
+    prefilled: Option<Prefilled>,
+}
+
+/// Champs remplis d'après la dernière opération d'un tiers.
+struct Prefilled {
+    /// Tiers (normalisé) d'où viennent les valeurs.
+    payee: String,
+    /// Montant écrit, avec le sens d'avant et celui d'après.
+    amount: Option<(String, bool, bool)>,
+    category: Option<u32>,
 }
 
 /// Proposition de l'auto-complétion du tiers.
@@ -111,6 +125,8 @@ impl Editor {
             suggestion_key: String::new(),
             auto_category: None,
             category_hint: None,
+            account,
+            prefilled: None,
         }
     }
 
@@ -141,6 +157,8 @@ impl Editor {
             suggestion_key: String::new(),
             auto_category: None,
             category_hint: None,
+            account,
+            prefilled: None,
         }
     }
 
@@ -293,6 +311,7 @@ impl Editor {
                             .desired_width(f32::INFINITY),
                     );
                     let response = whole_text_on_hover(ui, response, &self.payee);
+                    self.after_payee_field(ui, document, &response);
                     if self.payee_list_shown(ui, &response) {
                         self.payee_suggestions(ui, document, None);
                     }
@@ -610,6 +629,7 @@ impl Editor {
                     .desired_width(text_w),
             );
             let payee = whole_text_on_hover(ui, payee, &this.payee);
+            this.after_payee_field(ui, document, &payee);
             *focused |= payee.has_focus();
             payee_list = this.payee_list_shown(ui, &payee);
             payee_rect = Some(payee.rect);
@@ -922,7 +942,73 @@ impl Editor {
         self.suggestion = None;
         self.auto_category = None;
         self.category_hint = None;
+        self.prefilled = None;
         self.focus_requested = true;
+    }
+
+    /// Nouvelle opération : reprend le montant (et son sens) et la
+    /// catégorie de la dernière opération du compte au même tiers (accents
+    /// et majuscules ignorés), sans rien écraser de ce qui est saisi. Un
+    /// tiers nouveau laisse les champs vides ; ce qu'un tiers précédent
+    /// avait rempli est alors retiré, sauf si l'utilisateur l'a modifié.
+    fn prefill_from_history(&mut self, document: &Document) {
+        if self.target.is_some() {
+            return;
+        }
+        let key = bp_core::filter::normalize(self.payee.trim());
+        if self.prefilled.as_ref().is_some_and(|p| p.payee == key) {
+            return;
+        }
+        if let Some(p) = self.prefilled.take() {
+            if let Some((amount, before, after)) = p.amount
+                && self.amount == amount
+                && self.credit == after
+            {
+                self.amount.clear();
+                self.credit = before;
+            }
+            if p.category.is_some() && self.category == p.category {
+                self.category = None;
+            }
+        }
+        if key.is_empty() {
+            return;
+        }
+        let Some(last) = document
+            .accounts
+            .get(self.account)
+            .into_iter()
+            .flat_map(|a| &a.operations)
+            .filter(|op| bp_core::filter::normalize(op.payee.trim()) == key)
+            .max_by_key(|op| (op.date, op.uid))
+        else {
+            return;
+        };
+        let mut filled = Prefilled {
+            payee: key,
+            amount: None,
+            category: None,
+        };
+        if self.amount.trim().is_empty() && last.amount != Amount::ZERO {
+            let before = self.credit;
+            self.amount = last.amount.abs().format(2, i18n::decimal_separator());
+            self.credit = !last.amount.is_negative();
+            filled.amount = Some((self.amount.clone(), before, self.credit));
+        }
+        if self.category.is_none() && last.category.is_some() {
+            self.category = last.category;
+            filled.category = last.category;
+        }
+        self.prefilled = Some(filled);
+    }
+
+    /// Le champ tiers quitté au clavier (Tab, Entrée) : pré-remplissage.
+    /// Pas à la souris : un clic sur « Enregistrer » enregistrerait sans
+    /// qu'on l'ait vu le montant d'une autre fois.
+    fn after_payee_field(&mut self, ui: &egui::Ui, document: &Document, field: &egui::Response) {
+        if field.lost_focus() && ui.input(|i| !i.pointer.any_down() && !i.pointer.any_released()) {
+            self.prefill_from_history(document);
+        }
     }
 
     /// Tiers proposés pour le texte saisi : mémorisés, puis déjà utilisés.
@@ -1094,6 +1180,7 @@ impl Editor {
             PayeeChoice::Memorized(p) => self.fill_from_payee(document, &p),
             PayeeChoice::Used(name) => self.payee = name,
         }
+        self.prefill_from_history(document);
         self.payee_closed = true;
         self.payee_pick = None;
         self.payee_list = None;
@@ -1553,6 +1640,48 @@ mod tests {
             amount: Amount::from_cents(-123_456),
             extra: Vec::new(),
         }
+    }
+
+    /// Nouvelle opération : montant, sens et catégorie de la dernière
+    /// opération au même tiers, sans écraser la saisie ; retirés pour un
+    /// tiers nouveau s'ils n'ont pas été touchés.
+    #[test]
+    fn prefill_from_last_operation_of_payee() {
+        let mut document = document(fnac());
+        let mut later = fnac();
+        later.uid = 2;
+        later.date = Date(45010);
+        later.amount = Amount::from_cents(-2_500);
+        later.category = Some(7);
+        document.accounts[0].operations.push(later);
+        with_lang(Lang::Fr, || {
+            let mut e = Editor::new_operation(&document, 0);
+            e.payee = "FNAC ".into();
+            e.prefill_from_history(&document);
+            assert_eq!(e.amount, "25,00");
+            assert!(!e.credit);
+            assert_eq!(e.category, Some(7));
+            // Tiers nouveau : champs vidés.
+            e.payee = "Boulangerie".into();
+            e.prefill_from_history(&document);
+            assert!(e.amount.is_empty());
+            assert_eq!(e.category, None);
+            // Montant déjà saisi : gardé, et gardé au changement de tiers.
+            e.amount = "3".into();
+            e.payee = "fnac".into();
+            e.prefill_from_history(&document);
+            assert_eq!(e.amount, "3");
+            assert_eq!(e.category, Some(7));
+            e.category = Some(9);
+            e.payee = "Autre".into();
+            e.prefill_from_history(&document);
+            assert_eq!((e.amount.as_str(), e.category), ("3", Some(9)));
+            // Modification d'une ligne : rien n'est repris.
+            let mut edit = Editor::edit(&document, 0, 0);
+            edit.amount.clear();
+            edit.prefill_from_history(&document);
+            assert!(edit.amount.is_empty());
+        });
     }
 
     #[test]

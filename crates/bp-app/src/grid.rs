@@ -143,6 +143,94 @@ impl SavedColumns {
     }
 }
 
+/// Colonnes masquées de la grille (Affichage › Tableau des opérations, ou
+/// clic droit sur un titre), retenues dans les réglages pour tous les
+/// fichiers. La colonne Solde a son propre réglage (`balance_column`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct HiddenColumns {
+    pub tack: bool,
+    pub date: bool,
+    pub mode: bool,
+    pub payee: bool,
+    pub category: bool,
+    pub amount: bool,
+}
+
+impl HiddenColumns {
+    /// Colonnes de données affichées, Solde compris.
+    fn data_shown(&self, balance: bool) -> usize {
+        [self.date, self.mode, self.payee, self.category, self.amount]
+            .iter()
+            .filter(|h| !**h)
+            .count()
+            + usize::from(balance)
+    }
+}
+
+/// Cases à cocher des colonnes, pour le menu Affichage et le clic droit sur
+/// les titres. Une colonne de données au moins reste affichée : sa case est
+/// alors grisée. Renvoie vrai si un choix a changé.
+pub fn column_checks(ui: &mut egui::Ui, hidden: &mut HiddenColumns, balance: &mut bool) -> bool {
+    let last = hidden.data_shown(*balance) <= 1;
+    let mut changed = false;
+    let mut shown_balance = *balance;
+    {
+        let mut rows: [(&mut bool, &str, bool); 7] = [
+            (&mut hidden.tack, tr!("Pointage"), false),
+            (&mut hidden.date, tr!("Date"), true),
+            (&mut hidden.mode, tr!("Mode"), true),
+            (&mut hidden.payee, tr!("Tiers"), true),
+            (&mut hidden.category, tr!("Catégorie"), true),
+            (&mut hidden.amount, tr!("Montant"), true),
+            (&mut shown_balance, tr!("Solde"), true),
+        ];
+        let count = rows.len();
+        for (k, (value, label, data)) in rows.iter_mut().enumerate() {
+            // Solde : réglage « affichée » ; les autres : « masquée ».
+            let is_balance = k + 1 == count;
+            let mut shown = if is_balance { **value } else { !**value };
+            let locked = shown && *data && last;
+            let response = ui
+                .add_enabled_ui(!locked, |ui| crate::menu::check(ui, &mut shown, label))
+                .inner;
+            if response.clicked() && !locked {
+                **value = if is_balance { shown } else { !shown };
+                changed = true;
+            }
+        }
+    }
+    *balance = shown_balance;
+    changed
+}
+
+/// Clic droit sur les titres : colonnes à afficher.
+fn columns_context_menu(ui: &egui::Ui, header: egui::Rect, doc: &mut OpenDoc) {
+    let right_click =
+        ui.rect_contains_pointer(header) && ui.input(|i| i.pointer.secondary_clicked());
+    let id = ui.id().with("grid_columns_menu");
+    egui::Popup::new(
+        id,
+        ui.ctx().clone(),
+        egui::PopupAnchor::PointerFixed,
+        ui.layer_id(),
+    )
+    .kind(egui::PopupKind::Menu)
+    .layout(Layout::top_down_justified(Align::Min))
+    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+    .open_memory(right_click.then_some(egui::SetOpenCommand::Bool(true)))
+    .show(|ui| {
+        crate::menu::popup_style(ui.style_mut());
+        crate::menu::begin(ui);
+        crate::menu::heading(ui, tr!("Colonnes affichées"));
+        let mut balance = doc.show_balance_column;
+        if column_checks(ui, &mut doc.hidden_columns, &mut balance) {
+            doc.show_balance_column = balance;
+            doc.columns_shown_changed = true;
+        }
+    });
+}
+
 /// Largeurs minimales, d'après le contenu de chaque colonne.
 struct ColumnMinima {
     date: f32,
@@ -154,7 +242,7 @@ struct ColumnMinima {
 }
 
 /// Poignée de redimensionnement portée par un trait entre deux colonnes.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum Handle {
     /// Trait fixe, à côté de la colonne de pointage.
     None,
@@ -167,11 +255,49 @@ enum Handle {
 
 /// Position des colonnes à l'écran pour l'image en cours.
 struct ColumnLayout {
-    /// Place partagée entre Tiers et Catégorie.
+    /// Place partagée entre Tiers et Catégorie (celle de la seule affichée,
+    /// ou une place vide si aucune ne l'est : Solde reste à droite).
     flex: f32,
+    /// Place que Tiers et Catégorie affichés demandent au moins.
+    flex_min: f32,
     payee: f32,
     /// Traits entre les colonnes, de gauche à droite, avec leur poignée.
-    rules: [(f32, Handle); 5],
+    rules: Vec<(f32, Handle)>,
+}
+
+/// Colonnes de la grille, de gauche à droite ; `Flex` porte Tiers et
+/// Catégorie.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Slot {
+    Tack,
+    Date,
+    Mode,
+    Flex,
+    Amount,
+    Balance,
+}
+
+fn slots(hidden: &HiddenColumns, tack_right: bool) -> Vec<Slot> {
+    let mut slots = Vec::with_capacity(6);
+    let tack = !hidden.tack;
+    if tack && !tack_right {
+        slots.push(Slot::Tack);
+    }
+    if !hidden.date {
+        slots.push(Slot::Date);
+    }
+    if !hidden.mode {
+        slots.push(Slot::Mode);
+    }
+    slots.push(Slot::Flex);
+    if !hidden.amount {
+        slots.push(Slot::Amount);
+    }
+    if tack && tack_right {
+        slots.push(Slot::Tack);
+    }
+    slots.push(Slot::Balance);
+    slots
 }
 
 impl ColumnWidths {
@@ -203,49 +329,71 @@ impl ColumnWidths {
         self
     }
 
-    /// `tack_right` : pointage entre Montant et Solde plutôt qu'en tête.
+    /// Colonnes `slots` (voir [`slots`]) ; `(both, flex_min)` : Tiers et
+    /// Catégorie affichés tous deux, place qu'ils demandent au moins.
     fn layout(
         &self,
         left: f32,
         total: f32,
+        slots: &[Slot],
+        (both, flex_min): (bool, f32),
         m: &ColumnMinima,
-        tack_right: bool,
-        ui: &egui::Ui,
+        // Espace entre deux colonnes.
+        s: f32,
     ) -> ColumnLayout {
-        let s = ui.spacing().item_spacing.x;
-        let fixed = TACK_WIDTH + self.date + self.mode + self.amount + self.balance + 6.0 * s;
-        let flex = (total - fixed).max(m.payee + m.category);
-        let payee = (flex * self.payee_share).clamp(m.payee, flex - m.category);
-        // Comme `egui_extras` : au milieu de l'espace entre deux colonnes.
-        let after = |x: f32, w: f32| x + w + s / 2.0;
-        // Trait avant la colonne Solde, à droite.
-        let balance = left + total - self.balance - s / 2.0;
-        let rules = if tack_right {
-            let date = after(left, self.date);
-            let mode = after(date + s / 2.0, self.mode);
-            let payee_rule = after(mode + s / 2.0, payee);
-            let amount = balance - TACK_WIDTH - s;
-            [
-                (date, Handle::Date),
-                (mode, Handle::Mode),
-                (payee_rule, Handle::Payee),
-                (amount, Handle::Amount),
-                (balance, Handle::None),
-            ]
-        } else {
-            let tack = after(left, TACK_WIDTH);
-            let date = after(tack + s / 2.0, self.date);
-            let mode = after(date + s / 2.0, self.mode);
-            let payee_rule = after(mode + s / 2.0, payee);
-            [
-                (tack, Handle::None),
-                (date, Handle::Date),
-                (mode, Handle::Mode),
-                (payee_rule, Handle::Payee),
-                (balance, Handle::Amount),
-            ]
+        let width = |slot: Slot| match slot {
+            Slot::Tack => TACK_WIDTH,
+            Slot::Date => self.date,
+            Slot::Mode => self.mode,
+            Slot::Flex => 0.0,
+            Slot::Amount => self.amount,
+            Slot::Balance => self.balance,
         };
-        ColumnLayout { flex, payee, rules }
+        let columns = slots.len() + usize::from(both);
+        let fixed = slots.iter().map(|&k| width(k)).sum::<f32>() + (columns - 1) as f32 * s;
+        let flex = (total - fixed).max(flex_min);
+        let payee = if both {
+            (flex * self.payee_share).clamp(m.payee, flex - m.category)
+        } else {
+            flex
+        };
+        // Comme `egui_extras` : traits au milieu de l'espace entre deux
+        // colonnes.
+        let mut rules = Vec::with_capacity(slots.len());
+        let mut x = left;
+        for (k, &slot) in slots.iter().enumerate() {
+            // Tiers et Catégorie : leur espace intérieur en plus.
+            let w = match slot {
+                Slot::Flex if both => flex + s,
+                Slot::Flex => flex,
+                _ => width(slot),
+            };
+            let next = slots.get(k + 1).copied();
+            if slot == Slot::Flex && both {
+                rules.push((x + payee + s / 2.0, Handle::Payee));
+            }
+            let handle = match (slot, next) {
+                (_, None) => None,
+                (Slot::Tack, _) => Some(Handle::None),
+                (Slot::Date, _) => Some(Handle::Date),
+                (Slot::Mode, _) => Some(Handle::Mode),
+                // Pas de trait entre Catégorie et Montant.
+                (Slot::Flex, Some(Slot::Amount)) => None,
+                (Slot::Flex, _) => Some(Handle::None),
+                (Slot::Amount, _) => Some(Handle::Amount),
+                (Slot::Balance, _) => None,
+            };
+            if let Some(handle) = handle {
+                rules.push((x + w + s / 2.0, handle));
+            }
+            x += w + s;
+        }
+        ColumnLayout {
+            flex,
+            flex_min,
+            payee,
+            rules,
+        }
     }
 }
 
@@ -290,7 +438,7 @@ fn column_handles(
     let mut settled = false;
     let initial = ColumnWidths::initial(narrow);
     // Place que Tiers et Catégorie peuvent encore céder.
-    let spare = (layout.flex - m.payee - m.category).max(0.0);
+    let spare = (layout.flex - layout.flex_min).max(0.0);
     for &(x, handle) in &layout.rules {
         let mut stroke = ui.visuals().widgets.noninteractive.bg_stroke;
         if handle != Handle::None {
@@ -596,34 +744,48 @@ pub fn show(ui: &mut egui::Ui, doc: &mut OpenDoc) -> GridAction {
     }
     // Pointage en tête de ligne, ou entre Montant et Solde (Affichage).
     let tack_right = doc.tack_after_amount;
+    // Colonnes masquées (Affichage, ou clic droit sur un titre).
+    let hidden = doc.hidden_columns;
+    let show_tack = !hidden.tack;
+    let show_payee = !hidden.payee;
+    let show_category = !hidden.category;
+    let both = show_payee && show_category;
+    let flex_min = match (show_payee, show_category) {
+        (true, true) => minima.payee + minima.category,
+        (true, false) => minima.payee,
+        (false, true) => minima.category,
+        (false, false) => 0.0,
+    };
+    let slots = slots(&hidden, tack_right);
     let layout = widths.layout(
         ui.cursor().left(),
         ui.available_width(),
+        &slots,
+        (both, flex_min),
         &minima,
-        tack_right,
-        ui,
+        ui.spacing().item_spacing.x,
     );
     let table_top = ui.cursor().top();
     let mut table = TableBuilder::new(ui)
-        .id_salt(("grid", narrow, tack_right))
+        .id_salt(("grid", narrow, tack_right, slots.len(), both))
         .striped(true)
         .resizable(false)
         .sense(Sense::click())
         .cell_layout(Layout::left_to_right(Align::Center));
-    if !tack_right {
-        table = table.column(Column::exact(TACK_WIDTH));
-    }
-    table = table
-        .column(Column::exact(widths.date).clip(true))
-        .column(Column::exact(widths.mode).clip(true))
-        .column(Column::exact(layout.payee).clip(true))
-        .column(Column::remainder().at_least(minima.category).clip(true))
-        .column(Column::exact(widths.amount).clip(true));
-    if tack_right {
-        table = table.column(Column::exact(TACK_WIDTH));
+    for &slot in &slots {
+        table = match slot {
+            Slot::Tack => table.column(Column::exact(TACK_WIDTH)),
+            Slot::Date => table.column(Column::exact(widths.date).clip(true)),
+            Slot::Mode => table.column(Column::exact(widths.mode).clip(true)),
+            Slot::Flex if both => table
+                .column(Column::exact(layout.payee).clip(true))
+                .column(Column::remainder().at_least(minima.category).clip(true)),
+            Slot::Flex => table.column(Column::remainder().at_least(flex_min).clip(true)),
+            Slot::Amount => table.column(Column::exact(widths.amount).clip(true)),
+            Slot::Balance => table.column(Column::exact(widths.balance).clip(true)),
+        };
     }
     let mut table = table
-        .column(Column::exact(widths.balance).clip(true))
         .min_scrolled_height(0.0)
         // Barre dessinée par `scrollbar` : celle d'egui, proportionnelle,
         // faisait sauter des dizaines de lignes au moindre pixel.
@@ -654,55 +816,69 @@ pub fn show(ui: &mut egui::Ui, doc: &mut OpenDoc) -> GridAction {
                 clicked
             }
             let loupe = crate::commands::Command::ToggleColumnFilters;
-            if !tack_right && tack_header(&mut header, doc) {
+            if show_tack && !tack_right && tack_header(&mut header, doc) {
                 action = GridAction::Command(loupe);
             }
-            header.col(|ui| date_header(ui, doc, open));
-            header.col(|ui| {
-                filter_header(
-                    ui,
-                    doc,
-                    open,
-                    tr!("Mode"),
-                    SortColumn::Mode,
-                    |f| &mut f.mode,
-                    tr!("carte, chq…"),
-                )
-            });
-            header.col(|ui| {
-                filter_header(
-                    ui,
-                    doc,
-                    open,
-                    tr!("Tiers"),
-                    SortColumn::Payee,
-                    |f| &mut f.payee,
-                    tr!("Filtrer tiers et détail"),
-                )
-            });
-            header.col(|ui| {
-                filter_header(
-                    ui,
-                    doc,
-                    open,
-                    tr!("Catégorie"),
-                    SortColumn::Category,
-                    |f| &mut f.category,
-                    tr!("Filtrer"),
-                )
-            });
-            header.col(|ui| {
-                filter_header(
-                    ui,
-                    doc,
-                    open,
-                    tr!("Montant"),
-                    SortColumn::Amount,
-                    |f| &mut f.amount,
-                    "<0, -50>50…",
-                )
-            });
-            if tack_right && tack_header(&mut header, doc) {
+            if !hidden.date {
+                header.col(|ui| date_header(ui, doc, open));
+            }
+            if !hidden.mode {
+                header.col(|ui| {
+                    filter_header(
+                        ui,
+                        doc,
+                        open,
+                        tr!("Mode"),
+                        SortColumn::Mode,
+                        |f| &mut f.mode,
+                        tr!("carte, chq…"),
+                    )
+                });
+            }
+            if show_payee {
+                header.col(|ui| {
+                    filter_header(
+                        ui,
+                        doc,
+                        open,
+                        tr!("Tiers"),
+                        SortColumn::Payee,
+                        |f| &mut f.payee,
+                        tr!("Filtrer tiers et détail"),
+                    )
+                });
+            }
+            if show_category {
+                header.col(|ui| {
+                    filter_header(
+                        ui,
+                        doc,
+                        open,
+                        tr!("Catégorie"),
+                        SortColumn::Category,
+                        |f| &mut f.category,
+                        tr!("Filtrer"),
+                    )
+                });
+            }
+            if !show_payee && !show_category {
+                // Place vide : Solde reste au bord droit.
+                header.col(|_| {});
+            }
+            if !hidden.amount {
+                header.col(|ui| {
+                    filter_header(
+                        ui,
+                        doc,
+                        open,
+                        tr!("Montant"),
+                        SortColumn::Amount,
+                        |f| &mut f.amount,
+                        "<0, -50>50…",
+                    )
+                });
+            }
+            if show_tack && tack_right && tack_header(&mut header, doc) {
                 action = GridAction::Command(loupe);
             }
             header.col(|ui| {
@@ -757,112 +933,130 @@ pub fn show(ui: &mut egui::Ui, doc: &mut OpenDoc) -> GridAction {
                     })
                     .1
                 };
-                let mut tack_resp = (!tack_right).then(|| tack_cell(&mut row));
-                let (date_cell, _) = row.col(|ui| {
-                    if op.date > today {
-                        let r = ui.max_rect();
-                        ui.painter().vline(
-                            r.left() - 3.0,
-                            r.y_range(),
-                            Stroke::new(2.0, pal.future),
-                        );
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        // Marge avant le séparateur de colonne.
-                        ui.add_space(14.0);
-                        if show_mark && op.tack != Tack::None {
-                            // Date de pointage en petit, sous la date de l'opération.
-                            ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = 0.0;
-                                ui.with_layout(Layout::top_down(Align::Max), |ui| {
-                                    ui.label(crate::settings::shared::date(op.date));
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "{} {}",
-                                            icon::CHECK,
-                                            crate::settings::shared::date(op.mark_date)
-                                        ))
-                                        .size(11.5)
-                                        .color(pal.future),
-                                    )
-                                    .on_hover_text(tr!("Date de pointage"));
+                let mut tack_resp = (show_tack && !tack_right).then(|| tack_cell(&mut row));
+                // Début du séparateur de mois : la date, sinon la première
+                // colonne affichée.
+                let mut separator_left = None;
+                if !hidden.date {
+                    let (date_cell, _) = row.col(|ui| {
+                        if op.date > today {
+                            let r = ui.max_rect();
+                            ui.painter().vline(
+                                r.left() - 3.0,
+                                r.y_range(),
+                                Stroke::new(2.0, pal.future),
+                            );
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            // Marge avant le séparateur de colonne.
+                            ui.add_space(14.0);
+                            if show_mark && op.tack != Tack::None {
+                                // Date de pointage en petit, sous la date de l'opération.
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 0.0;
+                                    ui.with_layout(Layout::top_down(Align::Max), |ui| {
+                                        ui.label(crate::settings::shared::date(op.date));
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{} {}",
+                                                icon::CHECK,
+                                                crate::settings::shared::date(op.mark_date)
+                                            ))
+                                            .size(11.5)
+                                            .color(pal.future),
+                                        )
+                                        .on_hover_text(tr!("Date de pointage"));
+                                    });
                                 });
+                            } else {
+                                ui.label(crate::settings::shared::date(op.date));
+                            }
+                        });
+                    });
+                    separator_left = Some(date_cell.left());
+                }
+                if !hidden.mode {
+                    row.col(|ui| {
+                        mode_badge(ui, doc, &op, &pal);
+                    });
+                }
+                if show_payee {
+                    row.col(|ui| {
+                        // Le tiers d'un transfert est enregistré en français (lien
+                        // avec la ligne sœur) ; il s'affiche dans la langue choisie.
+                        let (glyph, payee) = if let Some(rest) = op.payee.strip_prefix(AUTO_PREFIX)
+                        {
+                            (Some(icon::CLOCK), rest.to_string())
+                        } else if op.payee.starts_with(TRANSFER_TO) {
+                            let label = bp_core::split::payee_label(&op.payee);
+                            (Some(icon::ARROW_UP_RIGHT), label.into_owned())
+                        } else if op.payee.starts_with(TRANSFER_FROM) {
+                            let label = bp_core::split::payee_label(&op.payee);
+                            (Some(icon::ARROW_DOWN_LEFT), label.into_owned())
+                        } else {
+                            (None, op.payee.clone())
+                        };
+                        if let Some(glyph) = glyph {
+                            let transfer = !op.payee.starts_with(AUTO_PREFIX);
+                            if transfer {
+                                // Icône de transfert : mène à la ligne liée.
+                                let link = ui
+                                    .add(
+                                        egui::Label::new(RichText::new(glyph).color(pal.accent))
+                                            .sense(egui::Sense::click()),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .on_hover_text(tr!("Aller à la ligne liée"));
+                                if link.clicked() {
+                                    doc.selection.clear();
+                                    doc.selection.insert(index);
+                                    action =
+                                        GridAction::Command(crate::commands::Command::GoToSister);
+                                }
+                            } else {
+                                ui.label(RichText::new(glyph).color(pal.muted));
+                            }
+                        }
+                        if !op.details.is_empty() {
+                            ui.vertical(|ui| {
+                                ui.add_space(2.0);
+                                ui.add(egui::Label::new(payee).truncate());
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&op.details).small().color(pal.muted),
+                                    )
+                                    .truncate(),
+                                );
                             });
                         } else {
-                            ui.label(crate::settings::shared::date(op.date));
-                        }
-                    });
-                });
-                row.col(|ui| {
-                    mode_badge(ui, doc, &op, &pal);
-                });
-                row.col(|ui| {
-                    // Le tiers d'un transfert est enregistré en français (lien
-                    // avec la ligne sœur) ; il s'affiche dans la langue choisie.
-                    let (glyph, payee) = if let Some(rest) = op.payee.strip_prefix(AUTO_PREFIX) {
-                        (Some(icon::CLOCK), rest.to_string())
-                    } else if op.payee.starts_with(TRANSFER_TO) {
-                        let label = bp_core::split::payee_label(&op.payee);
-                        (Some(icon::ARROW_UP_RIGHT), label.into_owned())
-                    } else if op.payee.starts_with(TRANSFER_FROM) {
-                        let label = bp_core::split::payee_label(&op.payee);
-                        (Some(icon::ARROW_DOWN_LEFT), label.into_owned())
-                    } else {
-                        (None, op.payee.clone())
-                    };
-                    if let Some(glyph) = glyph {
-                        let transfer = !op.payee.starts_with(AUTO_PREFIX);
-                        if transfer {
-                            // Icône de transfert : mène à la ligne liée.
-                            let link = ui
-                                .add(
-                                    egui::Label::new(RichText::new(glyph).color(pal.accent))
-                                        .sense(egui::Sense::click()),
-                                )
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .on_hover_text(tr!("Aller à la ligne liée"));
-                            if link.clicked() {
-                                doc.selection.clear();
-                                doc.selection.insert(index);
-                                action = GridAction::Command(crate::commands::Command::GoToSister);
+                            let response = ui.add(egui::Label::new(payee).truncate());
+                            if !op.details.is_empty() {
+                                response.on_hover_text(&op.details);
                             }
-                        } else {
-                            ui.label(RichText::new(glyph).color(pal.muted));
                         }
-                    }
-                    if !op.details.is_empty() {
-                        ui.vertical(|ui| {
-                            ui.add_space(2.0);
-                            ui.add(egui::Label::new(payee).truncate());
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&op.details).small().color(pal.muted),
-                                )
-                                .truncate(),
-                            );
-                        });
-                    } else {
-                        let response = ui.add(egui::Label::new(payee).truncate());
-                        if !op.details.is_empty() {
-                            response.on_hover_text(&op.details);
-                        }
-                    }
-                });
-                row.col(|ui| category_badge(ui, doc, op.category, &pal));
-                row.col(|ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let color = if op.amount.is_negative() {
-                            pal.negative
-                        } else {
-                            pal.positive
-                        };
-                        ui.label(RichText::new(money(op.amount, &currency)).color(color));
                     });
-                });
-                if tack_right {
+                }
+                if show_category {
+                    row.col(|ui| category_badge(ui, doc, op.category, &pal));
+                }
+                if !show_payee && !show_category {
+                    row.col(|_| {});
+                }
+                if !hidden.amount {
+                    row.col(|ui| {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let color = if op.amount.is_negative() {
+                                pal.negative
+                            } else {
+                                pal.positive
+                            };
+                            ui.label(RichText::new(money(op.amount, &currency)).color(color));
+                        });
+                    });
+                }
+                if show_tack && tack_right {
                     tack_resp = Some(tack_cell(&mut row));
                 }
-                let tack_resp = tack_resp.expect("colonne de pointage dessinée");
                 let (_, balance_cell) = row.col(|ui| {
                     if let Some(river) = &river {
                         let cell = ui.max_rect();
@@ -950,7 +1144,8 @@ pub fn show(ui: &mut egui::Ui, doc: &mut OpenDoc) -> GridAction {
                     // au milieu de l'espacement, calée sur les pixels.
                     let pixels = response.ctx.pixels_per_point();
                     let top = ((rect.top() - spacing_y / 2.0) * pixels).round() / pixels;
-                    month_separator(&painter, rect, top, date_cell.left() + 4.0, op.date, &pal);
+                    let left = separator_left.unwrap_or(rect.left());
+                    month_separator(&painter, rect, top, left + 4.0, op.date, &pal);
                 }
                 // Sélection dès l'appui, comme les listes natives (egui attend
                 // le relâchement pour `clicked`).
@@ -960,7 +1155,7 @@ pub fn show(ui: &mut egui::Ui, doc: &mut OpenDoc) -> GridAction {
                 let double_delay = response
                     .ctx
                     .options(|o| o.input_options.max_double_click_delay);
-                let on_tack = tack_resp.hovered();
+                let on_tack = tack_resp.as_ref().is_some_and(|r| r.hovered());
                 if on_tack && pressed {
                     // Le second appui d'un double-clic ne fait pas tourner le
                     // pointage une deuxième fois : un double-clic sur une
@@ -1067,6 +1262,11 @@ pub fn show(ui: &mut egui::Ui, doc: &mut OpenDoc) -> GridAction {
     );
     let header_y = egui::Rangef::new(table_top, table_top + header_height);
     let settled = column_handles(ui, narrow, rules_y, header_y, &layout, &minima, &mut widths);
+    columns_context_menu(
+        ui,
+        egui::Rect::from_x_y_ranges(grid_rect.x_range(), header_y),
+        doc,
+    );
     if !show_balance {
         (widths.amount, widths.balance) = kept;
     }
@@ -1709,5 +1909,84 @@ pub fn tack_filter_checks(ui: &mut egui::Ui, filter: &mut TackFilter, simple: bo
     let mut reconciled = filter.reconciled;
     if crate::menu::check(ui, &mut reconciled, tr!("Rapprochées")).clicked() {
         filter.set(Tack::Reconciled, reconciled);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MINIMA: ColumnMinima = ColumnMinima {
+        date: 100.0,
+        mode: 44.0,
+        payee: 90.0,
+        category: 80.0,
+        amount: 110.0,
+        balance: 120.0,
+    };
+
+    /// Toutes les combinaisons de colonnes masquées, pointage à gauche ou à
+    /// droite, fenêtre large ou trop étroite : colonnes dans l'ordre, traits
+    /// croissants dans la zone, Solde toujours au bord droit quand la place
+    /// suffit.
+    #[test]
+    fn every_column_combination_lays_out() {
+        for bits in 0u8..64 {
+            let hidden = HiddenColumns {
+                tack: bits & 1 != 0,
+                date: bits & 2 != 0,
+                mode: bits & 4 != 0,
+                payee: bits & 8 != 0,
+                category: bits & 16 != 0,
+                amount: bits & 32 != 0,
+            };
+            for tack_right in [false, true] {
+                let slots = slots(&hidden, tack_right);
+                assert_eq!(slots.last(), Some(&Slot::Balance));
+                assert_eq!(slots.iter().filter(|&&s| s == Slot::Flex).count(), 1);
+                let both = !hidden.payee && !hidden.category;
+                let flex_min = match (!hidden.payee, !hidden.category) {
+                    (true, true) => MINIMA.payee + MINIMA.category,
+                    (true, false) => MINIMA.payee,
+                    (false, true) => MINIMA.category,
+                    (false, false) => 0.0,
+                };
+                for total in [1400.0, 300.0] {
+                    let widths = ColumnWidths::initial(false).at_least(&MINIMA);
+                    let layout = widths.layout(0.0, total, &slots, (both, flex_min), &MINIMA, 8.0);
+                    assert!(layout.flex >= flex_min, "{hidden:?}");
+                    let xs: Vec<f32> = layout.rules.iter().map(|r| r.0).collect();
+                    assert!(xs.windows(2).all(|w| w[0] < w[1]), "{hidden:?} {xs:?}");
+                    assert_eq!(
+                        layout.rules.iter().any(|r| r.1 == Handle::Payee),
+                        both,
+                        "{hidden:?}"
+                    );
+                    if total > 1000.0 {
+                        let last = *xs.last().unwrap();
+                        assert!(
+                            (last - (total - widths.balance - 4.0)).abs() < 0.01,
+                            "{hidden:?} tack_right={tack_right}: {last}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn one_data_column_stays() {
+        let mut hidden = HiddenColumns {
+            tack: true,
+            date: true,
+            mode: true,
+            payee: true,
+            category: true,
+            amount: true,
+        };
+        assert_eq!(hidden.data_shown(true), 1);
+        assert_eq!(hidden.data_shown(false), 0);
+        hidden.amount = false;
+        assert_eq!(hidden.data_shown(false), 1);
     }
 }

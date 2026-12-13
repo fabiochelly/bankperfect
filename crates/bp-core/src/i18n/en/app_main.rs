@@ -131,7 +131,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "Soldes dans le panneau des comptes",
         "Balances in the accounts panel",
     ),
-    ("Colonne Solde", "Balance column"),
+    ("Colonnes affichées", "Visible columns"),
     ("Courbe du solde", "Balance curve"),
     ("Thème", "Theme"),
     ("Sombre", "Dark"),

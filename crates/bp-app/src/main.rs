@@ -10,20 +10,24 @@ fn main() -> eframe::Result {
     bankperfect::crash::install();
     let initial_file = std::env::args_os().nth(1).map(std::path::PathBuf::from);
     let translucent = bankperfect::translucent_window_setting();
+    let (window_pos, window_size) = bankperfect::saved_window_geometry();
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("BankPerfect")
+        .with_app_id("bankperfect")
+        .with_icon(std::sync::Arc::new(bankperfect::logo::window_icon()))
+        // Surface transparente : le compositeur floute le bureau derrière.
+        .with_transparent(translucent)
+        .with_inner_size(window_size.unwrap_or(egui::vec2(1280.0, 800.0)))
+        .with_min_inner_size([800.0, 500.0]);
+    if let Some(pos) = window_pos {
+        viewport = viewport.with_position(pos);
+    }
     let options = eframe::NativeOptions {
         renderer: bankperfect::graphics::renderer(),
-        viewport: egui::ViewportBuilder::default()
-            .with_title("BankPerfect")
-            .with_app_id("bankperfect")
-            .with_icon(std::sync::Arc::new(bankperfect::logo::window_icon()))
-            // Surface transparente : le compositeur floute le bureau derrière.
-            .with_transparent(translucent)
-            .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([800.0, 500.0]),
-        // Taille et position retenues d'une session à l'autre ; eframe les
-        // ramène sur un écran présent si celui de la dernière fois a disparu.
-        persist_window: true,
-        persistence_path: bankperfect::window_state_file(),
+        // Taille et position retenues dans les réglages, pas par eframe :
+        // il les divise par le zoom de l'interface à l'enregistrement mais
+        // pas à la relecture (fenêtre plus grande à chaque lancement).
+        viewport,
         // Une seule image en attente de présentation : latence minimale.
         wgpu_options: eframe::WgpuConfiguration {
             surface: eframe::SurfaceConfig {

@@ -60,6 +60,10 @@ pub struct OpenDoc {
     pub show_sidebar_balances: bool,
     /// Colonne Solde de la grille (réglages).
     pub show_balance_column: bool,
+    /// Autres colonnes masquées (réglages) ; `columns_shown_changed` :
+    /// changées par le clic droit sur les titres, à enregistrer.
+    pub hidden_columns: crate::grid::HiddenColumns,
+    pub columns_shown_changed: bool,
     /// Largeurs des colonnes de la grille (réglages) ; `grid_columns_changed`
     /// : réglées à la souris, à enregistrer.
     pub grid_columns: crate::grid::SavedColumns,
@@ -288,6 +292,8 @@ impl OpenDoc {
             tack_after_amount: false,
             show_sidebar_balances: true,
             show_balance_column: true,
+            hidden_columns: Default::default(),
+            columns_shown_changed: false,
             grid_columns: Default::default(),
             grid_columns_changed: false,
             max_undo: 30,
@@ -561,12 +567,74 @@ impl OpenDoc {
         totals
     }
 
+    /// Affiche un autre compte, sur sa ligne la plus récente
+    /// ([`Self::select_latest_line`]). Le compte déjà affiché ne change pas.
     pub fn select_account(&mut self, account: usize) {
         if account != self.account && account < self.document.accounts.len() {
             self.account = account;
             self.selection.clear();
             self.anchor = None;
-            self.refresh();
+            self.cursor = None;
+            self.select_latest_line();
+        }
+    }
+
+    /// Sélectionne et montre la ligne la plus récente du compte parmi celles
+    /// affichées : la dernière, dans l'ordre d'affichage, de la date la plus
+    /// grande jusqu'à aujourd'hui (les échéances à venir n'en sont pas,
+    /// sauf s'il n'y a qu'elles). Utile en tri croissant, où elle est tout
+    /// en bas.
+    pub fn select_latest_line(&mut self) {
+        self.refresh();
+        let today = Date::today();
+        let ops = &self.document.accounts[self.account].operations;
+        let latest = |past_only: bool| {
+            self.view
+                .visible
+                .iter()
+                .copied()
+                .filter(|&i| !past_only || ops[i].date <= today)
+                .enumerate()
+                .max_by_key(|&(pos, i)| (ops[i].date, pos))
+                .map(|(_, i)| i)
+        };
+        let Some(line) = latest(true).or_else(|| latest(false)) else {
+            return;
+        };
+        self.selection.clear();
+        self.selection.insert(line);
+        self.anchor = Some(line);
+        self.cursor = Some(line);
+        self.scroll_to = Some(line);
+    }
+
+    /// Colonnes masquées : leurs filtres sont retirés, une colonne qu'on ne
+    /// voit plus ne doit pas cacher de lignes sans qu'on le sache.
+    pub fn set_hidden_columns(&mut self, hidden: crate::grid::HiddenColumns) {
+        self.hidden_columns = hidden;
+        let f = &mut self.filters;
+        if hidden.tack {
+            f.tack = Default::default();
+        }
+        for (column_hidden, text) in [
+            (hidden.mode, &mut f.mode),
+            (hidden.payee, &mut f.payee),
+            (hidden.category, &mut f.category),
+            (hidden.amount, &mut f.amount),
+        ] {
+            if column_hidden {
+                text.clear();
+            }
+        }
+    }
+
+    /// Identifiant du fichier pour les réglages (son guid, à défaut son
+    /// chemin) : dernier compte affiché.
+    pub fn settings_key(&self) -> String {
+        if self.document.guid.is_empty() {
+            self.path.to_string_lossy().into_owned()
+        } else {
+            self.document.guid.clone()
         }
     }
 
@@ -1802,6 +1870,46 @@ mod tests {
         })
         .unwrap();
         d
+    }
+
+    /// Ligne la plus récente sélectionnée et montrée, à l'ouverture comme
+    /// au changement de compte ; une échéance à venir ne compte pas.
+    #[test]
+    fn latest_line_is_selected() {
+        let mut d = doc_with_transfer();
+        d.ascending = true;
+        d.select_latest_line();
+        let ops = &d.current_account().operations;
+        let latest = (0..ops.len()).max_by_key(|&i| ops[i].date).unwrap();
+        assert_eq!(d.selection.iter().copied().collect::<Vec<_>>(), [latest]);
+        assert_eq!(d.scroll_to, Some(latest));
+        // À venir : pas retenue tant qu'une ligne passée existe.
+        let mut future = d.operation(0).clone();
+        future.date = Date(Date::today().0 + 30);
+        d.upsert_operation(None, future);
+        d.select_latest_line();
+        assert_eq!(d.selection.iter().copied().collect::<Vec<_>>(), [latest]);
+        // Autre compte : sa seule ligne.
+        d.select_account(1);
+        assert_eq!(d.selection.iter().copied().collect::<Vec<_>>(), [0]);
+        assert_eq!(d.cursor, Some(0));
+        // Le compte déjà affiché : sélection gardée.
+        d.selection.clear();
+        d.select_account(1);
+        assert!(d.selection.is_empty());
+    }
+
+    #[test]
+    fn hiding_a_column_drops_its_filter() {
+        let mut d = doc();
+        d.filters.payee = "carre".into();
+        d.filters.amount = "<0".into();
+        d.set_hidden_columns(crate::grid::HiddenColumns {
+            payee: true,
+            ..Default::default()
+        });
+        assert!(d.filters.payee.is_empty());
+        assert_eq!(d.filters.amount, "<0");
     }
 
     #[test]

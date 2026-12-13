@@ -449,9 +449,15 @@ pub struct BankPerfectApp {
     first_frame: bool,
     /// La fenêtre a été adaptée à l'écran (premier affichage).
     window_fitted: bool,
-    /// Taille et position de la session précédente restaurées par eframe :
-    /// ne pas recentrer la fenêtre (elle peut être sur un second écran).
+    /// Position de la session précédente restaurée : ne pas recentrer la
+    /// fenêtre (elle peut être sur un second écran).
     window_restored: bool,
+    /// Réglages changés sans être enregistrés (taille et position de la
+    /// fenêtre, dernier compte affiché) : ils le sont à la fermeture.
+    settings_unsaved: bool,
+    /// Compte affiché dont le fichier a été retenu (`OpenDoc::file_id`,
+    /// compte) : rien à refaire tant qu'il ne change pas.
+    remembered_account: Option<(u64, usize)>,
     /// Les commandes épinglées ne tiennent pas entre les menus et les
     /// filtres : elles passent dans une barre sous les menus.
     pinned_overflow: bool,
@@ -486,6 +492,7 @@ impl BankPerfectApp {
         let mut app = Self::with_settings(None, crate::settings::Settings::load());
         app.theme_pending = true;
         app.interactive = true;
+        app.window_restored = app.settings.saved_window_pos().is_some();
         app.load_extensions(crate::extensions::user_dir());
         if let Some(path) = initial_file {
             app.open_path(path);
@@ -548,7 +555,9 @@ impl BankPerfectApp {
             interactive: false,
             first_frame: true,
             window_fitted: false,
-            window_restored: crate::window_state_file().is_some_and(|f| f.exists()),
+            window_restored: false,
+            settings_unsaved: false,
+            remembered_account: None,
             pinned_overflow: false,
             applied_zoom: None,
             extensions: crate::extensions::engine(None, &[]),
@@ -872,6 +881,16 @@ impl BankPerfectApp {
                     doc.sort = sort;
                     doc.ascending = *ascending;
                 }
+                // Rouvert sur le dernier compte affiché, et sur sa ligne la
+                // plus récente.
+                let last = self
+                    .settings
+                    .last_account(&doc.settings_key())
+                    .and_then(|uid| doc.document.accounts.iter().position(|a| a.uid == uid));
+                if let Some(account) = last {
+                    doc.account = account;
+                }
+                doc.select_latest_line();
                 if let Some((summary, lines)) = inserted {
                     // Règles automatiques sur les échéances insérées.
                     let changes: Vec<(usize, usize)> = lines
@@ -1841,6 +1860,12 @@ impl BankPerfectApp {
     /// Affichage › Tableau des opérations : colonnes et défilement.
     fn table_menu(&mut self, ui: &mut egui::Ui) -> Option<Command> {
         use Command::*;
+        menu::heading(ui, tr!("Colonnes affichées"));
+        let s = &mut self.settings;
+        if crate::grid::column_checks(ui, &mut s.hidden_columns, &mut s.balance_column) {
+            s.save();
+        }
+        menu::separator(ui);
         let s = &self.settings;
         let mut command = None;
         for (on, label, toggle) in [
@@ -1849,7 +1874,6 @@ impl BankPerfectApp {
                 tr!("Filtres de colonnes"),
                 ToggleColumnFilters,
             ),
-            (s.balance_column, tr!("Colonne Solde"), ToggleBalanceColumn),
             (s.balance_river, tr!("Courbe du solde"), ToggleBalanceRiver),
             (
                 s.tack_after_amount,
@@ -3668,10 +3692,12 @@ impl BankPerfectApp {
 }
 
 impl eframe::App for BankPerfectApp {
-    /// Seule la fenêtre (taille, position) est retenue par eframe ; l'état
-    /// d'egui (défilements, panneaux repliés…) repart de zéro.
-    fn persist_egui_memory(&self) -> bool {
-        false
+    /// Réglages retenus en cours de route (fenêtre, dernier compte)
+    /// enregistrés en partant.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if std::mem::take(&mut self.settings_unsaved) {
+            self.settings.save();
+        }
     }
 
     /// Fond transparent si la fenêtre l'est (les panneaux peignent le fond
@@ -3789,11 +3815,13 @@ impl BankPerfectApp {
     /// agrandie sinon : sur un portable en 1366 × 768, ou en 1080p à 125 %,
     /// Windows la posait en partie sous la barre des tâches. Elle est aussi
     /// agrandie si elle l'était à la fermeture. Ensuite, l'état agrandi est
-    /// retenu dans les réglages ; taille et position le sont par eframe
-    /// (`window_state_file`), et une fenêtre restaurée n'est pas recentrée.
-    /// Sous Wayland, le compositeur place et
-    /// dimensionne lui-même les fenêtres.
+    /// retenu dans les réglages, comme la taille et la position de la
+    /// fenêtre (relues au lancement, voir `saved_window_geometry`) ; une
+    /// fenêtre restaurée n'est pas recentrée. Sous Wayland, le compositeur
+    /// place et dimensionne lui-même les fenêtres : seule la taille y est
+    /// retenue.
     fn fit_window(&mut self, ctx: &egui::Context) {
+        self.remember_window_geometry(ctx);
         if std::env::var_os("WAYLAND_DISPLAY").is_some() {
             return;
         }
@@ -3828,6 +3856,40 @@ impl BankPerfectApp {
         {
             self.settings.window_maximized = maximized;
             self.settings.save();
+        }
+    }
+
+    /// Retient la taille et la position de la fenêtre « normale » (ni
+    /// réduite, ni agrandie, ni en plein écran), en points sans le zoom de
+    /// l'interface ; enregistrées à la fermeture (`on_exit`). Une fenêtre
+    /// agrandie garde ainsi sa dernière taille normale pour « Restaurer ».
+    fn remember_window_geometry(&mut self, ctx: &egui::Context) {
+        let (outer, inner, normal, ppp) = ctx.input(|i| {
+            let v = i.viewport();
+            let normal = v.minimized == Some(false)
+                && v.maximized == Some(false)
+                && v.fullscreen != Some(true);
+            // Rapport entre les points d'egui (zoom compris) et ceux de
+            // l'écran.
+            let ppp = v.native_pixels_per_point.map(|n| i.pixels_per_point / n);
+            (v.outer_rect, v.inner_rect, normal, ppp)
+        });
+        let (Some(outer), Some(inner), true, Some(zoom)) = (outer, inner, normal, ppp) else {
+            return;
+        };
+        let size = inner.size() * zoom;
+        let pos = outer.min * zoom;
+        if !crate::settings::plausible_window_size(size)
+            || !crate::settings::plausible_window_pos(pos)
+        {
+            return;
+        }
+        let size = [size.x.round(), size.y.round()];
+        let pos = [pos.x.round(), pos.y.round()];
+        if self.settings.window_size != Some(size) || self.settings.window_pos != Some(pos) {
+            self.settings.window_size = Some(size);
+            self.settings.window_pos = Some(pos);
+            self.settings_unsaved = true;
         }
     }
 
@@ -4056,10 +4118,17 @@ impl BankPerfectApp {
         doc.show_forecast = self.settings.show_forecast;
         doc.balance_cards = self.settings.balance_cards;
         // « Période personnalisée… » (menu Filtres) : la ligne des filtres
-        // s'ouvre, et le bouton Période ouvre son calendrier.
-        if doc.open_period_popup && !self.settings.show_column_filters {
+        // s'ouvre, et le bouton Période ouvre son calendrier (dans le titre
+        // de la colonne Date, réaffichée au besoin).
+        if doc.open_period_popup
+            && (!self.settings.show_column_filters || self.settings.hidden_columns.date)
+        {
             self.settings.show_column_filters = true;
+            self.settings.hidden_columns.date = false;
             self.settings.save();
+        }
+        if doc.hidden_columns != self.settings.hidden_columns {
+            doc.set_hidden_columns(self.settings.hidden_columns);
         }
         doc.show_column_filters = self.settings.show_column_filters;
         doc.show_balance_river = self.settings.balance_river;
@@ -4067,6 +4136,15 @@ impl BankPerfectApp {
         doc.show_sidebar_balances = self.settings.sidebar_balances;
         doc.show_balance_column = self.settings.balance_column;
         doc.grid_columns = self.settings.grid_columns;
+        if self.remembered_account != Some((doc.file_id, doc.account)) {
+            self.remembered_account = Some((doc.file_id, doc.account));
+            let uid = doc.current_account().uid.clone();
+            let key = doc.settings_key();
+            if self.settings.last_account(&key) != Some(uid.as_str()) {
+                self.settings.set_last_account(key, uid);
+                self.settings_unsaved = true;
+            }
+        }
         // « Cacher les lignes inutiles » est retenu d'une session à l'autre,
         // comme dans l'ancienne version, quel que soit le chemin qui l'a
         // basculé (menu, Ctrl+H, filtres).
@@ -4150,6 +4228,12 @@ impl BankPerfectApp {
                         }
                         if std::mem::take(&mut doc.grid_columns_changed) {
                             self.settings.grid_columns = doc.grid_columns;
+                            self.settings.save();
+                        }
+                        // Colonnes choisies au clic droit sur les titres.
+                        if std::mem::take(&mut doc.columns_shown_changed) {
+                            self.settings.hidden_columns = doc.hidden_columns;
+                            self.settings.balance_column = doc.show_balance_column;
                             self.settings.save();
                         }
                     });

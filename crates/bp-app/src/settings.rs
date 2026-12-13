@@ -51,11 +51,23 @@ pub struct Settings {
     pub sidebar_balances: bool,
     /// Colonne Solde de la grille.
     pub balance_column: bool,
+    /// Autres colonnes masquées de la grille (tous les fichiers).
+    pub hidden_columns: crate::grid::HiddenColumns,
     /// Cacher les lignes inutiles : rapprochées et antérieures au mois
     /// courant.
     pub hide_old_lines: bool,
     /// Fenêtre agrandie à la fermeture : rouverte agrandie.
     pub window_maximized: bool,
+    /// Position du coin de la fenêtre et taille de sa zone intérieure, en
+    /// points de l'écran (sans le zoom de l'interface), à la dernière
+    /// fermeture hors agrandissement. Le zoom est exclu : eframe le
+    /// mélangeait à la taille retenue, et une fenêtre zoomée à 95 %
+    /// grandissait de 5 % à chaque lancement.
+    pub window_pos: Option<[f32; 2]>,
+    pub window_size: Option<[f32; 2]>,
+    /// Dernier compte affiché de chaque fichier : (guid du fichier, uid du
+    /// compte), le plus récent en tête.
+    pub last_accounts: Vec<(String, String)>,
     /// Commandes épinglées depuis la palette (`Command::pin_id`), affichées
     /// en icônes dans la barre de menus.
     pub pinned_commands: Vec<String>,
@@ -143,8 +155,12 @@ impl Default for Settings {
             tack_after_amount: false,
             sidebar_balances: true,
             balance_column: true,
+            hidden_columns: Default::default(),
             hide_old_lines: false,
             window_maximized: false,
+            window_pos: None,
+            window_size: None,
+            last_accounts: Vec::new(),
             pinned_commands: Vec::new(),
             scrollbar_arrows: false,
             full_path_in_title: false,
@@ -175,6 +191,18 @@ impl Default for Settings {
             persist: false,
         }
     }
+}
+
+/// Taille de fenêtre plausible (au moins la taille minimale, moins que
+/// n'importe quel écran réel).
+pub fn plausible_window_size(size: egui::Vec2) -> bool {
+    size.is_finite() && (400.0..=16_384.0).contains(&size.x) && (300.0..=16_384.0).contains(&size.y)
+}
+
+/// Position de fenêtre plausible : Windows place une fenêtre réduite en
+/// (-32000, -32000).
+pub fn plausible_window_pos(pos: egui::Pos2) -> bool {
+    pos.is_finite() && pos.x.abs() < 16_000.0 && pos.y.abs() < 16_000.0
 }
 
 /// Dossiers de l'application dans le système (hors mode portable).
@@ -240,6 +268,33 @@ impl Settings {
         if let Ok(json) = serde_json::to_vec_pretty(&stored) {
             let _ = bp_core::format_v6::write_replace(&path, &json);
         }
+    }
+
+    /// Dernier compte affiché du fichier `file` (`OpenDoc::settings_key`).
+    pub fn last_account(&self, file: &str) -> Option<&str> {
+        self.last_accounts
+            .iter()
+            .find(|(f, _)| f == file)
+            .map(|(_, a)| a.as_str())
+    }
+
+    /// Retient le compte affiché d'un fichier (100 fichiers au plus).
+    pub fn set_last_account(&mut self, file: String, account: String) {
+        self.last_accounts.retain(|(f, _)| *f != file);
+        self.last_accounts.insert(0, (file, account));
+        self.last_accounts.truncate(100);
+    }
+
+    /// Taille retenue de la fenêtre, si elle est vraisemblable.
+    pub fn saved_window_size(&self) -> Option<egui::Vec2> {
+        let [w, h] = self.window_size?;
+        plausible_window_size(egui::vec2(w, h)).then(|| egui::vec2(w, h))
+    }
+
+    /// Position retenue de la fenêtre, si elle est vraisemblable.
+    pub fn saved_window_pos(&self) -> Option<egui::Pos2> {
+        let [x, y] = self.window_pos?;
+        plausible_window_pos(egui::pos2(x, y)).then(|| egui::pos2(x, y))
     }
 
     pub fn backup_dir(&self) -> PathBuf {
@@ -459,6 +514,45 @@ mod tests {
         );
         let chosen: Settings = serde_json::from_str(r#"{"animated_caret": true}"#).unwrap();
         assert!(chosen.animated_caret);
+    }
+
+    #[test]
+    fn last_account_per_file() {
+        let mut s = Settings::default();
+        assert_eq!(s.last_account("{F}"), None);
+        s.set_last_account("{F}".into(), "a".into());
+        s.set_last_account("{G}".into(), "x".into());
+        s.set_last_account("{F}".into(), "b".into());
+        assert_eq!(s.last_account("{F}"), Some("b"));
+        assert_eq!(s.last_accounts.len(), 2);
+        for i in 0..150 {
+            s.set_last_account(format!("{i}"), "a".into());
+        }
+        assert_eq!(s.last_accounts.len(), 100);
+        let json = serde_json::to_string(&s).unwrap();
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.last_account("149"), Some("a"));
+    }
+
+    #[test]
+    fn window_geometry_and_hidden_columns_read_back() {
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.saved_window_size(), None);
+        assert_eq!(old.hidden_columns, Default::default());
+        let s = Settings {
+            window_size: Some([1200.0, 760.0]),
+            window_pos: Some([-32000.0, -32000.0]),
+            hidden_columns: crate::grid::HiddenColumns {
+                mode: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.saved_window_size(), Some(egui::vec2(1200.0, 760.0)));
+        // Fenêtre réduite sous Windows : position ignorée.
+        assert_eq!(back.saved_window_pos(), None);
+        assert!(back.hidden_columns.mode && !back.hidden_columns.payee);
     }
 
     #[test]

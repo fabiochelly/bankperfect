@@ -652,12 +652,15 @@ fn split_info(lua: &Lua, op: &Operation) -> mlua::Result<Value> {
 }
 
 /// Parts de `op:split{ … }` : `{ amount, category, details }` ; une part
-/// sans montant reçoit le reste. Les montants sont pris en valeur absolue.
+/// sans montant reçoit le reste. Les montants sont pris en valeur absolue,
+/// sauf si `signed` : chacun porte alors son signe, comme `op.amount`.
 fn split_parts(
     document: &Document,
     original: &Operation,
     parts: &Table,
+    signed: bool,
 ) -> mlua::Result<Vec<bp_core::split::SplitPart>> {
+    let sign = if original.amount.is_negative() { -1 } else { 1 };
     let mut out = Vec::new();
     let mut rest_at = None;
     for (i, part) in parts.sequence_values::<Table>().enumerate() {
@@ -676,6 +679,7 @@ fn split_parts(
                 }
                 Amount::ZERO
             }
+            v if signed => Amount(sign * amount_from_value(&v)?.0),
             v => Amount(amount_from_value(&v)?.0.abs()),
         };
         out.push(bp_core::split::SplitPart {
@@ -685,7 +689,13 @@ fn split_parts(
         });
     }
     if let Some(i) = rest_at {
-        out[i].amount = bp_core::split::remaining_to_split(original.amount, &out);
+        let rest = bp_core::split::remaining_to_split(original.amount, &out);
+        // Sans `signed`, des parts trop élevées restent une erreur.
+        if rest.0 < 0 && !signed {
+            let e = bp_core::split::SplitError::Unbalanced(rest);
+            return Err(runtime(tr!("ventilation impossible : {}", e)));
+        }
+        out[i].amount = rest;
     }
     Ok(out)
 }
@@ -892,24 +902,31 @@ impl UserData for OpRef {
                 Ok(OpRef::new(file, to, uid, ops.len() - 1))
             })
         });
-        methods.add_method("split", |lua, o, parts: Table| {
-            let refs = with_session(lua, |s| {
-                let (a, k) = o.locate(s)?;
-                let original = s.document.accounts[a].operations[k].clone();
-                check_unlocked(s, &original)?;
-                let parts = split_parts(&s.document, &original, &parts)?;
-                s.operations_mut(a);
-                let lines = bp_core::split::split_operation(&mut s.document, a, k, &parts)
-                    .map_err(|e| runtime(tr!("ventilation impossible : {}", e)))?;
-                s.reset_uid();
-                let ops = &s.document.accounts[a].operations;
-                Ok(lines
-                    .into_iter()
-                    .map(|l| OpRef::new(s.file_id, a, ops[l].uid, l))
-                    .collect::<Vec<_>>())
-            })?;
-            lua.create_sequence_from(refs)
-        });
+        methods.add_method(
+            "split",
+            |lua, o, (parts, options): (Table, Option<Table>)| {
+                let signed = match &options {
+                    Some(options) => options.get::<Option<bool>>("signed")?.unwrap_or(false),
+                    None => false,
+                };
+                let refs = with_session(lua, |s| {
+                    let (a, k) = o.locate(s)?;
+                    let original = s.document.accounts[a].operations[k].clone();
+                    check_unlocked(s, &original)?;
+                    let parts = split_parts(&s.document, &original, &parts, signed)?;
+                    s.operations_mut(a);
+                    let lines = bp_core::split::split_operation(&mut s.document, a, k, &parts)
+                        .map_err(|e| runtime(tr!("ventilation impossible : {}", e)))?;
+                    s.reset_uid();
+                    let ops = &s.document.accounts[a].operations;
+                    Ok(lines
+                        .into_iter()
+                        .map(|l| OpRef::new(s.file_id, a, ops[l].uid, l))
+                        .collect::<Vec<_>>())
+                })?;
+                lua.create_sequence_from(refs)
+            },
+        );
         methods.add_method("sister", |lua, o, ()| {
             with_session(lua, |s| {
                 let (a, k) = o.locate(s)?;

@@ -985,6 +985,27 @@ impl OpenDoc {
         self.scroll_to = Some(index);
     }
 
+    /// Ventile une ligne du compte courant ; renvoie les nouvelles lignes. Si
+    /// c'est un transfert, la ligne de l'autre compte est déliée, comme à la
+    /// suppression d'un seul côté (annulable sur les deux comptes).
+    pub fn split_line(
+        &mut self,
+        line: usize,
+        parts: &[bp_core::split::SplitPart],
+    ) -> Result<Vec<usize>, bp_core::split::SplitError> {
+        let account = self.account;
+        let sister = self.sister_of(line);
+        let mut accounts = vec![account];
+        accounts.extend(sister.map(|(a, _)| a));
+        self.edit_accounts(tr_mark!("ventilation"), &accounts, |d| {
+            let lines = bp_core::split::split_operation(d, account, line, parts)?;
+            if let Some((a, i)) = sister {
+                bp_core::split::unlink_transfer(&mut d.accounts[a].operations[i]);
+            }
+            Ok(lines)
+        })
+    }
+
     /// Supprime la ligne de transfert sélectionnée : avec sa sœur si `both`,
     /// sinon la sœur est déliée (« Transfert » devient « Virement »).
     pub fn delete_linked(&mut self, index: usize, both: bool) {
@@ -1910,6 +1931,30 @@ mod tests {
         });
         assert!(d.filters.payee.is_empty());
         assert_eq!(d.filters.amount, "<0");
+    }
+
+    #[test]
+    fn splitting_a_transfer_unlinks_the_other_account() {
+        let mut d = doc_with_transfer();
+        let before = d.document.clone();
+        let line = (0..d.current_account().operations.len())
+            .find(|&i| d.sister_of(i).is_some())
+            .unwrap();
+        let (account, sister) = d.sister_of(line).unwrap();
+        let amount = d.operation(line).amount.abs();
+        let part = |amount| bp_core::split::SplitPart {
+            details: String::new(),
+            category: None,
+            amount,
+        };
+        let extra = Amount::from_cents(100);
+        let parts = [part(amount + extra), part(Amount(-extra.0))];
+        assert_eq!(d.split_line(line, &parts).unwrap().len(), 2);
+        let other = &d.document.accounts[account].operations[sister];
+        assert_eq!(other.extra(bp_core::split::SISTER_LINE_KEY), None);
+        assert!(bp_core::split::transfer_direction(&other.payee).is_none());
+        d.undo();
+        assert_eq!(d.document, before);
     }
 
     #[test]

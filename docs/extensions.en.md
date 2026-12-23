@@ -251,7 +251,7 @@ The ten standard payment methods keep their French names in the API, whatever th
 | `op:move_to(account)` | moves the transaction (account or account name) |
 | `op:copy_to(account)` | copies the transaction and returns the copy |
 | `op:sister()` | the other row of a transfer, or `nil` |
-| `op:split(parts)` | splits the transaction and returns the new rows (see below) |
+| `op:split(parts, options?)` | splits the transaction and returns the new rows (see below) |
 
 Two references to the same transaction are equal (`==`); `tostring(op)` gives “date payee amount”.
 
@@ -286,6 +286,7 @@ local parts = op:split({
 ```
 
 - Part amounts are absolute values: each row takes the sign of the original transaction. Only one part may omit its amount; it receives the remainder. The parts must add up to the original amount, otherwise the split is refused.
+- To mix income and expenses, add `{ signed = true }`: each amount then carries its own sign, like `op.amount`. For a net salary of 2,000: `op:split({ { amount = 2500 }, { amount = -500, details = "Tax" } }, { signed = true })`. A part whose sign contradicts the payment method gets “Virement reçu” (income) or “Prélèvement” (expense) instead.
 - The rows keep the date, payment method, clearing status and extra fields of the original; their payee becomes `[1/2] Payee` and their memo `Groceries (Total: -120.00)`.
 - The original transaction no longer exists: use the rows returned.
 - `row.split_info` describes a split row: `index` and `count` (“1 of 2”), `total` (original amount) and `payee` (payee without the `[1/2]` prefix).
@@ -895,7 +896,7 @@ bp.on(event, function)
 
 bp.accounts{ all? }   bp.account(name)   bp.current_account()   bp.add_account{ name, initial, currency }
 bp.selection()   bp.visible()   bp.find(uid)   bp.select(ops)   bp.transfer{ from, to, amount, date, details, category }
-op:split{ { amount, category, details }, … }   op.split_info
+op:split({ { amount, category, details }, … }, { signed? })   op.split_info
 bp.categories()   bp.category(x)   bp.add_category(name, parent?)   bp.rename_category(c, name)   bp.delete_category(c)
 bp.modes()   bp.add_mode(name, debit?)   bp.payees()   bp.suggest_category(op)   bp.file()   bp.filter{ … } | bp.filter(false) | bp.filter()
 

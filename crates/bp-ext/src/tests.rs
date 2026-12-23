@@ -686,6 +686,10 @@ fn split_operations() {
             assert(info.index == 2 and info.count == 2 and info.total == -120 and info.payee == "Hyper")
             assert(parts[1].category == "Courses")
             assert(not pcall(function() parts[1]:split({ { amount = 1 } }) end))
+            -- Sans `signed` : signes ignorés, parts trop élevées refusées.
+            assert(not pcall(function() parts[1]:split({ { amount = -100 }, {} }) end))
+            local mixed = parts[1]:split({ { amount = -100 }, { details = "remise" } }, { signed = true })
+            assert(mixed[1].amount == -100 and mixed[2].amount == 20)
         end }
         bp.command{ title = "y", run = function()
             bp.add_category("Courses")
@@ -697,7 +701,7 @@ fn split_operations() {
     let fx = f.run(0);
     assert!(fx.errors.is_empty(), "{:?}", fx.errors);
     assert_eq!(fx.changes.len(), 1);
-    assert_eq!(f.document.accounts[0].operations.len(), 3);
+    assert_eq!(f.document.accounts[0].operations.len(), 4);
 }
 
 #[test]

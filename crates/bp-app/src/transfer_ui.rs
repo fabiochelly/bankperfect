@@ -1,7 +1,8 @@
 //! Transferts de compte à compte (Ctrl+Maj+T), conversion d'une ligne en
 //! transfert et ventilation d'une opération (F6).
 
-use bp_core::model::{Amount, Date};
+use bp_core::edit::mode_for_amount;
+use bp_core::model::{Amount, Date, Operation};
 use bp_core::split::{self, SplitPart, TransferKind, TransferRequest};
 use bp_core::{tr, tr_mark};
 use egui::{Key, RichText, vec2};
@@ -338,7 +339,32 @@ impl ConvertForm {
 struct PartDraft {
     details: String,
     category: Option<u32>,
+    /// Montant saisi, dans le sens de l'opération ; précédé d'un moins, la
+    /// part va dans l'autre sens (impôt retenu sur un salaire, remise).
     amount: String,
+}
+
+impl PartDraft {
+    fn empty() -> Self {
+        Self {
+            details: String::new(),
+            category: None,
+            amount: String::new(),
+        }
+    }
+
+    /// Part de sens contraire à l'opération (même si son montant n'est pas
+    /// encore saisi : « - » seul).
+    fn reversed(&self) -> bool {
+        self.amount.trim_start().starts_with('-')
+    }
+
+    fn reverse(&mut self) {
+        self.amount = match self.amount.trim_start().strip_prefix('-') {
+            Some(rest) => rest.to_string(),
+            None => format!("-{}", self.amount.trim_start()),
+        };
+    }
 }
 
 pub struct SplitForm {
@@ -362,11 +388,7 @@ impl SplitForm {
                 category: op.category,
                 amount: money(op.amount.abs(), ""),
             },
-            PartDraft {
-                details: String::new(),
-                category: None,
-                amount: String::new(),
-            },
+            PartDraft::empty(),
         ];
         Self {
             line,
@@ -384,7 +406,7 @@ impl SplitForm {
         let others: i64 = self.parts[1..]
             .iter()
             .filter_map(|p| Amount::parse(&p.amount))
-            .map(|a| a.abs().0)
+            .map(|a| a.0)
             .sum();
         let rest = total.0 - others;
         self.parts[0].amount = if rest > 0 {
@@ -397,7 +419,7 @@ impl SplitForm {
     fn parsed(&self) -> Vec<Option<Amount>> {
         self.parts
             .iter()
-            .map(|p| Amount::parse(&p.amount).map(Amount::abs))
+            .map(|p| Amount::parse(&p.amount))
             .collect()
     }
 
@@ -423,8 +445,19 @@ impl SplitForm {
                     });
                 });
             });
+            if doc.sister_of(self.line).is_some() {
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(format!(
+                        "{}  {}",
+                        icon::WARNING,
+                        tr!("Cette ligne fait partie d'un transfert : la ventiler rompt le lien avec l'autre compte.")
+                    ))
+                    .color(pal.warning),
+                );
+            }
             ui.add_space(12.0);
-            self.parts_table(ui, doc, width, &pal);
+            self.parts_table(ui, doc, &op, width, &pal);
             self.absorb_remainder(op.amount.abs());
             let amounts = self.parsed();
             let total: Amount = amounts.iter().flatten().copied().sum();
@@ -433,9 +466,8 @@ impl SplitForm {
             ui.horizontal(|ui| {
                 if ui.button(format!("{}  {}", icon::PLUS, tr!("Ajouter une part"))).clicked() {
                     self.parts.push(PartDraft {
-                        details: String::new(),
-                        category: None,
                         amount: if remaining.0 > 0 { money(remaining, "") } else { String::new() },
+                        ..PartDraft::empty()
                     });
                 }
                 if ui.button(format!("{}  {}", icon::EQUALS, tr!("Répartir également"))).on_hover_text(tr!("Même montant pour chaque part")).clicked() {
@@ -446,7 +478,7 @@ impl SplitForm {
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let missing = amounts.iter().any(|a| !a.is_some_and(|a| a.0 > 0));
+                    let missing = amounts.iter().any(|a| !a.is_some_and(|a| a.0 != 0));
                     let (text, color) = match remaining.0.cmp(&0) {
                         std::cmp::Ordering::Equal if missing => (tr!("Saisissez le montant de chaque part").to_string(), pal.warning),
                         std::cmp::Ordering::Equal => (format!("{}  {}", icon::CHECK_CIRCLE, tr!("Tout est ventilé")), pal.positive),
@@ -456,11 +488,13 @@ impl SplitForm {
                     ui.label(RichText::new(text).family(crate::theme::medium()).color(color));
                 });
             });
+            ui.add_space(8.0);
+            self.balance_line(ui, &op, &currency, &pal);
             if let Some(error) = &self.error {
                 ui.label(RichText::new(format!("{}  {error}", icon::WARNING)).color(pal.negative));
             }
             crate::dialogs::footer(ui, |ui| {
-                let ready = remaining.0 == 0 && amounts.iter().all(|a| a.is_some_and(|a| a.0 > 0)) && self.parts.len() >= 2;
+                let ready = remaining.0 == 0 && amounts.iter().all(|a| a.is_some_and(|a| a.0 != 0)) && self.parts.len() >= 2;
                 if crate::dialogs::primary(ui, &format!("{}  {}", icon::CHECK, tr!("Ventiler en {} lignes", self.parts.len())), ready).clicked() {
                     submit = true;
                 }
@@ -480,10 +514,7 @@ impl SplitForm {
                     amount: a.unwrap_or_default(),
                 })
                 .collect();
-            let (account, line) = (doc.account, self.line);
-            match doc.edit_accounts(tr_mark!("ventilation"), &[account], |d| {
-                split::split_operation(d, account, line, &parts)
-            }) {
+            match doc.split_line(self.line, &parts) {
                 Ok(lines) => {
                     doc.select_lines(&lines);
                     outcome = Outcome::Done(tr!("Opération ventilée en {} lignes", lines.len()));
@@ -494,11 +525,63 @@ impl SplitForm {
         outcome
     }
 
-    fn parts_table(&mut self, ui: &mut egui::Ui, doc: &OpenDoc, width: f32, pal: &Palette) {
-        let amount_w = 150.0;
-        let remove_w = 36.0;
+    /// Sous le tableau : comment saisir une part de sens contraire, puis, dès
+    /// qu'il y en a une, le bilan recettes / dépenses / net.
+    fn balance_line(&self, ui: &mut egui::Ui, op: &Operation, currency: &str, pal: &Palette) {
+        if !self.parts.iter().any(PartDraft::reversed) {
+            let hint = if op.amount.is_negative() {
+                tr!(
+                    "Une remise ou un remboursement compris dans le montant ? Saisissez-le avec un signe moins."
+                )
+            } else {
+                tr!(
+                    "Un impôt ou des frais retenus sur le montant ? Saisissez-les avec un signe moins."
+                )
+            };
+            ui.label(RichText::new(format!("{}  {hint}", icon::INFO)).color(pal.muted));
+            return;
+        }
+        let sign = if op.amount.is_negative() { -1 } else { 1 };
+        let amounts: Vec<i64> = self
+            .parsed()
+            .into_iter()
+            .flatten()
+            .map(|a| sign * a.0)
+            .collect();
+        let income: i64 = amounts.iter().filter(|a| **a > 0).sum();
+        let expense: i64 = amounts.iter().filter(|a| **a < 0).sum();
+        ui.horizontal(|ui| {
+            for (label, value, color) in [
+                (tr!("Recettes"), income, pal.positive),
+                (tr!("Dépenses"), expense, pal.negative),
+                (tr!("Net"), income + expense, pal.fg),
+            ] {
+                ui.label(RichText::new(label).color(pal.muted));
+                ui.label(
+                    RichText::new(money(Amount(value), currency))
+                        .family(crate::theme::medium())
+                        .color(color),
+                );
+                ui.add_space(14.0);
+            }
+        });
+    }
+
+    fn parts_table(
+        &mut self,
+        ui: &mut egui::Ui,
+        doc: &OpenDoc,
+        op: &Operation,
+        width: f32,
+        pal: &Palette,
+    ) {
+        let amount_w = 130.0;
+        let sense_w = 104.0;
+        let buttons_w = 60.0;
         let gap = 10.0;
-        let rest = width - amount_w - remove_w - 40.0 - 3.0 * gap;
+        let rest = width - amount_w - sense_w - buttons_w - 40.0 - 5.0 * gap;
+        let sum: i64 = self.parsed().into_iter().flatten().map(|a| a.0).sum();
+        let remaining = op.amount.0.abs() - sum;
         let details_w = rest * 0.5;
         let category_w = rest - details_w;
         let mut remove = None;
@@ -528,6 +611,14 @@ impl SplitForm {
             );
             ui_kit::cell(
                 ui,
+                sense_w,
+                egui::Align::Min,
+                RichText::new(tr!("Sens"))
+                    .family(crate::theme::semibold())
+                    .color(pal.fg_dark),
+            );
+            ui_kit::cell(
+                ui,
                 amount_w,
                 egui::Align::Max,
                 RichText::new(tr!("Montant"))
@@ -544,6 +635,7 @@ impl SplitForm {
                 for (k, part) in self.parts.iter_mut().enumerate() {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = gap;
+                        ui.set_min_height(36.0);
                         ui_kit::cell(
                             ui,
                             30.0,
@@ -555,7 +647,7 @@ impl SplitForm {
                                 .hint_text(tr!("Détail"))
                                 .desired_width(details_w),
                         );
-                        ui_kit::category_combo(
+                        ui_kit::category_combo_fixed(
                             ui,
                             &format!("split_cat_{k}"),
                             &doc.document,
@@ -563,6 +655,10 @@ impl SplitForm {
                             &mut part.category,
                             category_w,
                         );
+                        if sense_button(ui, doc, op, part.reversed(), sense_w, pal) {
+                            part.reverse();
+                            first_typed |= k == 0;
+                        }
                         let amount = ui.add(
                             crate::theme::field(&mut part.amount)
                                 .horizontal_align(egui::Align::Max)
@@ -571,6 +667,19 @@ impl SplitForm {
                         );
                         if k == 0 && amount.changed() {
                             first_typed = true;
+                        }
+                        // Ce que devrait valoir cette part pour tomber juste.
+                        let wanted =
+                            Amount(Amount::parse(&part.amount).unwrap_or_default().0 + remaining);
+                        let fill = egui::Button::new(RichText::new(icon::EQUALS).color(pal.muted))
+                            .frame(false);
+                        if ui
+                            .add_enabled(remaining != 0 && wanted.0 != 0, fill)
+                            .on_hover_text(tr!("Mettre le reste ici : {}", money(wanted, "")))
+                            .clicked()
+                        {
+                            part.amount = money(wanted, "");
+                            first_typed |= k == 0;
                         }
                         if can_remove
                             && ui
@@ -596,9 +705,95 @@ impl SplitForm {
     }
 }
 
+/// Pastille « Recette » ou « Dépense » d'une part ; un clic inverse son sens.
+/// L'infobulle annonce le mode de paiement s'il doit changer avec le sens.
+fn sense_button(
+    ui: &mut egui::Ui,
+    doc: &OpenDoc,
+    op: &Operation,
+    reversed: bool,
+    width: f32,
+    pal: &Palette,
+) -> bool {
+    let expense = op.amount.is_negative() != reversed;
+    let (glyph, label, color) = if expense {
+        (icon::ARROW_DOWN_RIGHT, tr!("Dépense"), pal.negative)
+    } else {
+        (icon::ARROW_UP_RIGHT, tr!("Recette"), pal.positive)
+    };
+    let mut tip = tr!("Cliquez pour changer le sens de cette part").to_string();
+    let mode = mode_for_amount(
+        &doc.document,
+        &op.mode,
+        Amount(if expense { -1 } else { 1 }),
+    );
+    if mode != op.mode {
+        tip = format!("{tip}\n{}", tr!("Mode de paiement : {}", mode.label()));
+    }
+    let button = egui::Button::new(RichText::new(format!("{glyph}  {label}")).color(color))
+        .fill(color.gamma_multiply(0.12))
+        .min_size(vec2(width, 30.0));
+    ui.add(button)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tip)
+        .clicked()
+}
+
 fn capitalize(text: &str) -> String {
     let mut chars = text.chars();
     chars.next().map_or_else(String::new, |c| {
         c.to_uppercase().collect::<String>() + chars.as_str()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn form(amounts: &[&str]) -> SplitForm {
+        SplitForm {
+            line: 0,
+            parts: amounts
+                .iter()
+                .map(|a| PartDraft {
+                    amount: (*a).into(),
+                    ..PartDraft::empty()
+                })
+                .collect(),
+            first_absorbs: true,
+            error: None,
+        }
+    }
+
+    /// Salaire net de 2 000 € : saisir l'impôt retenu suffit, la première
+    /// part devient le brut.
+    #[test]
+    fn negative_part_raises_the_first() {
+        let total = Amount::from_cents(200_000);
+        let mut f = form(&["", "-500"]);
+        f.absorb_remainder(total);
+        assert_eq!(
+            f.parsed(),
+            [
+                Some(Amount::from_cents(250_000)),
+                Some(Amount::from_cents(-50_000))
+            ]
+        );
+        // Une part trop élevée (faute de frappe) ne crée pas d'elle-même une
+        // part de sens contraire.
+        let mut f = form(&["", "2500"]);
+        f.absorb_remainder(total);
+        assert_eq!(f.parts[0].amount, "");
+    }
+
+    #[test]
+    fn sense_toggles_before_and_after_typing() {
+        let mut part = PartDraft::empty();
+        part.reverse();
+        assert!(part.reversed());
+        part.amount.push_str("12,50");
+        assert_eq!(Amount::parse(&part.amount), Some(Amount::from_cents(-1250)));
+        part.reverse();
+        assert_eq!(part.amount, "12,50");
+    }
 }

@@ -58,6 +58,12 @@ Double-cliquez sur la ligne, ou sélectionnez-la et tapez `Entrée`. Corrigez, p
 
 > Une erreur ? `Ctrl+Z` annule la dernière action, même une suppression.
 
+### Ventiler une opération
+
+**Opérations › Ventiler l'opération…** (`F6`) répartit une opération sur plusieurs catégories : elle est remplacée par une ligne par part. La première part contient tout le montant et diminue à mesure que vous remplissez les autres.
+
+Une part peut aller dans l'autre sens : tapez son montant avec un signe moins, ou cliquez sur **Recette** / **Dépense** pour l'inverser. Pour un salaire de 2 000 € versé après 500 € d'impôt, saisissez `-500` sur la deuxième ligne : la première passe à 2 500 €. De même, une remise se saisit en négatif dans une dépense.
+
 ## Pointer et rapprocher
 
 Pointer une opération, c'est cocher qu'elle apparaît bien sur votre relevé de banque. Une opération a trois états :
@@ -121,6 +127,10 @@ Par défaut, les soldes du haut de la fenêtre portent alors sur les seules lign
 Un filtre que vous utilisez souvent peut être gardé : **Filtres › Enregistrer le filtre actuel…**. Il apparaît ensuite dans le menu **Filtres**. **Gérer les filtres…** (`F7`) permet de les modifier.
 
 > Les boutons 1M, 6M, 1A, 5A et Tout, au-dessus de la courbe, changent seulement la durée affichée par les courbes. Ils ne filtrent pas le tableau.
+
+### Exporter vers Excel
+
+**Fichier › Exporter › Exporter en tableur (Excel, CSV)…** crée un classeur Excel ou un fichier CSV. Dans **Contenu**, choisissez les **Lignes affichées** du compte (filtres compris) ou **Tous les comptes**, puis cochez les états de pointage voulus : décochez par exemple **Rapprochées** pour n'exporter que les opérations non rapprochées. Le nombre d'opérations à exporter s'affiche juste en dessous.
 
 ## Si des opérations semblent avoir disparu
 

@@ -234,7 +234,7 @@ local courses = compte:operations({ category = "Alimentation", from = bp.today()
 | `op:move_to(compte)` | déplace l'opération (compte ou nom de compte) |
 | `op:copy_to(compte)` | copie l'opération et renvoie la copie |
 | `op:sister()` | l'autre ligne d'un transfert, ou `nil` |
-| `op:split(parts)` | ventile l'opération et renvoie les nouvelles lignes (voir plus bas) |
+| `op:split(parts, options?)` | ventile l'opération et renvoie les nouvelles lignes (voir plus bas) |
 
 Deux références à la même opération sont égales (`==`) ; `tostring(op)` donne « date tiers montant ».
 
@@ -269,6 +269,7 @@ local parts = op:split({
 ```
 
 - Les montants des parts sont en valeur absolue : chaque ligne prend le signe de l'opération d'origine. Une seule part peut omettre son montant, elle reçoit le reste. La somme des parts doit être égale au montant d'origine, sinon la ventilation est refusée.
+- Pour mélanger recettes et dépenses, ajoutez `{ signed = true }` : chaque montant porte alors son propre signe, comme `op.amount`. Un salaire net de 2 000 € : `op:split({ { amount = 2500 }, { amount = -500, details = "Impôt" } }, { signed = true })`. Le mode d'une part qui le contredit devient « Virement reçu » (recette) ou « Prélèvement » (dépense).
 - Les lignes gardent la date, le mode, le pointage et les champs supplémentaires de l'origine ; leur tiers devient `[1/2] Tiers` et leur détail `Courses (Total: -120,00)`.
 - L'opération d'origine n'existe plus : utilisez les lignes renvoyées.
 - `ligne.split_info` décrit une ligne ventilée : `index` et `count` (« 1 sur 2 »), `total` (montant d'origine) et `payee` (tiers sans le préfixe `[1/2]`).
@@ -874,7 +875,7 @@ bp.on(évènement, fonction)
 
 bp.accounts{ all? }   bp.account(nom)   bp.current_account()   bp.add_account{ name, initial, currency }
 bp.selection()   bp.visible()   bp.find(uid)   bp.select(ops)   bp.transfer{ from, to, amount, date, details, category }
-op:split{ { amount, category, details }, … }   op.split_info
+op:split({ { amount, category, details }, … }, { signed? })   op.split_info
 bp.categories()   bp.category(x)   bp.add_category(nom, mère?)   bp.rename_category(c, nom)   bp.delete_category(c)
 bp.modes()   bp.add_mode(nom, dépense?)   bp.payees()   bp.suggest_category(op)   bp.file()   bp.filter{ … } | bp.filter(false) | bp.filter()
 

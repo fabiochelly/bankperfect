@@ -755,8 +755,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("opération introuvable", "transaction not found"),
     ("aucune part à ventiler", "no parts to split"),
     (
-        "la part n°{} a un montant nul ou négatif",
-        "part #{} has a zero or negative amount",
+        "la part n°{} a un montant nul",
+        "part #{} has a zero amount",
     ),
     (
         "le montant d'origine n'a pas été totalement ventilé (reste {})",

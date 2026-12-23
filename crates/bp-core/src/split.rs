@@ -9,7 +9,7 @@
 //! - champs supplémentaires `#sisterAccUid` (UID du compte de l'autre ligne)
 //!   et `#sisterLineUid` (UId de l'autre ligne) sur chacune des deux lignes.
 
-use crate::edit::mode_is_debit;
+use crate::edit::{mode_for_amount, mode_is_debit};
 use crate::model::{Amount, Date, Document, Mode, Operation, StandardMode, Tack};
 use crate::tr;
 use crate::view::payee_without_ventilation;
@@ -57,7 +57,7 @@ impl std::fmt::Display for SplitError {
             Self::AccountNotFound => tr!("compte introuvable").to_string(),
             Self::LineNotFound => tr!("opération introuvable").to_string(),
             Self::NoParts => tr!("aucune part à ventiler").to_string(),
-            Self::InvalidPart(n) => tr!("la part n°{} a un montant nul ou négatif", n),
+            Self::InvalidPart(n) => tr!("la part n°{} a un montant nul", n),
             Self::Unbalanced(rest) => tr!(
                 "le montant d'origine n'a pas été totalement ventilé (reste {})",
                 rest.format(2, crate::i18n::decimal_separator())
@@ -113,8 +113,9 @@ pub fn set_extra(op: &mut Operation, key: &str, value: &str) -> bool {
 pub struct SplitPart {
     pub details: String,
     pub category: Option<u32>,
-    /// Montant de la part, en valeur absolue (le signe est celui de
-    /// l'opération d'origine).
+    /// Montant de la part, dans le sens de l'opération d'origine : positif, la
+    /// part a le même signe qu'elle ; négatif, le signe contraire (impôt retenu
+    /// sur un salaire, remise sur un achat).
     pub amount: Amount,
 }
 
@@ -144,7 +145,8 @@ pub fn split_evenly(total: Amount, n: usize) -> Vec<Amount> {
 /// même position, par une ligne par part (`ventilate.py`).
 ///
 /// Chaque ligne garde la date, le mode, le pointage et les champs
-/// supplémentaires de l'origine (sauf les liens de transfert), reçoit un
+/// supplémentaires de l'origine (sauf les liens de transfert, et le mode s'il
+/// contredit le sens de la part : voir [`mode_for_amount`]), reçoit un
 /// nouvel UId, le tiers `[i/N] tiers` et le détail `détail (Total: X)`. La
 /// somme des parts doit être exactement égale au montant d'origine (montants
 /// entiers en dix-millièmes : aucune erreur d'arrondi). Renvoie les index des
@@ -166,7 +168,7 @@ pub fn split_operation(
     if parts.is_empty() {
         return Err(SplitError::NoParts);
     }
-    if let Some(i) = parts.iter().position(|p| p.amount.0 <= 0) {
+    if let Some(i) = parts.iter().position(|p| p.amount.0 == 0) {
         return Err(SplitError::InvalidPart(i + 1));
     }
     let rest = remaining_to_split(original.amount, parts);
@@ -185,6 +187,7 @@ pub fn split_operation(
         .map(|(i, part)| {
             let details = part.details.replace(';', " ");
             let details = details.trim();
+            let amount = Amount(sign * part.amount.0);
             let mut op = Operation {
                 uid,
                 payee: format!("[{}/{n}] {payee}", i + 1),
@@ -194,7 +197,8 @@ pub fn split_operation(
                     format!("{details} (Total: {total})")
                 },
                 category: part.category,
-                amount: Amount(sign * part.amount.0),
+                amount,
+                mode: mode_for_amount(document, &original.mode, amount),
                 ..original.clone()
             };
             op.extra
@@ -625,6 +629,33 @@ mod tests {
         assert_eq!(doc.accounts[0].operations[1].payee, "[1/2] Fnac");
     }
 
+    /// Un salaire net se ventile en brut et impôt retenu, une dépense en achat
+    /// et remise ; le mode suit le sens de la part.
+    #[test]
+    fn split_mixes_income_and_expense() {
+        let mut doc = sample();
+        let salary = &mut doc.accounts[0].operations[0];
+        salary.amount = Amount::from_cents(200_000);
+        salary.mode = Mode::Standard(StandardMode::VirementRecu);
+        let parts = [part("Brut", None, 250_000), part("Impôt", Some(2), -50_000)];
+        split_operation(&mut doc, 0, 0, &parts).unwrap();
+        let ops = &doc.accounts[0].operations;
+        assert_eq!(ops[0].amount, Amount::from_cents(250_000));
+        assert_eq!(ops[0].mode, Mode::Standard(StandardMode::VirementRecu));
+        assert_eq!(ops[1].amount, Amount::from_cents(-50_000));
+        assert_eq!(ops[1].mode, Mode::Standard(StandardMode::Prelevement));
+        assert_eq!(ops[1].details, "Impôt (Total: 2000,00)");
+
+        // Virement émis de 500 € : la part contraire devient une recette.
+        let parts = [part("", None, 60_000), part("Remise", None, -10_000)];
+        split_operation(&mut doc, 0, 2, &parts).unwrap();
+        let ops = &doc.accounts[0].operations;
+        assert_eq!(ops[2].amount, Amount::from_cents(-60_000));
+        assert_eq!(ops[2].mode, Mode::Standard(StandardMode::VirementEmis));
+        assert_eq!(ops[3].amount, Amount::from_cents(10_000));
+        assert_eq!(ops[3].mode, Mode::Standard(StandardMode::VirementRecu));
+    }
+
     #[test]
     fn linked_lines_follow_or_unlink() {
         let mut doc = sample();
@@ -760,7 +791,7 @@ mod tests {
         );
         assert_eq!(
             SplitError::InvalidPart(2).to_string(),
-            "la part n°2 a un montant nul ou négatif"
+            "la part n°2 a un montant nul"
         );
         with_lang(Lang::En, || {
             assert_eq!(

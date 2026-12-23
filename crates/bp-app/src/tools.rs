@@ -2,6 +2,7 @@
 
 use bp_core::edit::GroupEdit;
 use bp_core::export::{ExportField, ExportOptions, ExportValue};
+use bp_core::filter::TackFilter;
 use bp_core::model::{Amount, Date, Mode, Tack};
 use bp_core::{tr, tr_mark, trc, trn};
 use egui::text::{LayoutJob, TextFormat};
@@ -708,6 +709,8 @@ pub struct ExportForm {
     group: bool,
     group_separator: String,
     tack_symbols: [String; 3],
+    /// États de pointage à exporter.
+    tack: TackFilter,
 }
 
 const SEPARATORS: [(char, &str); 3] = [
@@ -741,7 +744,82 @@ impl ExportForm {
                 .into(),
                 "R".into(),
             ],
+            tack: TackFilter::ALL,
         }
+    }
+
+    /// Lignes du contenu choisi, avant le choix du pointage : non pointées,
+    /// pointées, rapprochées.
+    fn tack_counts(&self, doc: &OpenDoc) -> [usize; 3] {
+        let mut counts = [0; 3];
+        let mut add = |tack: Tack| {
+            counts[match tack {
+                Tack::None => 0,
+                Tack::Pointed => 1,
+                Tack::Reconciled => 2,
+            }] += 1;
+        };
+        if self.all_accounts {
+            for account in &doc.document.accounts {
+                account.operations.iter().for_each(|op| add(op.tack));
+            }
+        } else {
+            let operations = &doc.current_account().operations;
+            doc.visible().iter().for_each(|&i| add(operations[i].tack));
+        }
+        counts
+    }
+
+    /// Nombre de lignes qui seront exportées.
+    fn exported_count(&self, counts: [usize; 3]) -> usize {
+        [Tack::None, Tack::Pointed, Tack::Reconciled]
+            .into_iter()
+            .zip(counts)
+            .filter(|(tack, _)| self.tack.shows(*tack))
+            .map(|(_, count)| count)
+            .sum()
+    }
+
+    /// Cases des états de pointage, chacune avec son nombre de lignes, puis
+    /// le total exporté. La dernière case cochée ne se décoche pas.
+    fn tack_choice(&mut self, ui: &mut egui::Ui, counts: [usize; 3], simple: bool) {
+        let muted = palette(ui).muted;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 18.0;
+            let mut not_pointed = self.tack.not_pointed;
+            let label = format!("{} ({})", tr!("Non pointées"), counts[0]);
+            if crate::theme::checkbox(ui, &mut not_pointed, label).changed() {
+                self.tack.set(Tack::None, not_pointed);
+            }
+            if simple {
+                let mut pointed = self.tack.simple_pointed();
+                let label = format!("{} ({})", tr!("Pointées"), counts[1] + counts[2]);
+                if crate::theme::checkbox(ui, &mut pointed, label).changed() {
+                    self.tack.set_simple_pointed(pointed);
+                }
+                return;
+            }
+            let mut pointed = self.tack.pointed;
+            let label = format!("{} ({})", tr!("Pointées"), counts[1]);
+            if crate::theme::checkbox(ui, &mut pointed, label).changed() {
+                self.tack.set(Tack::Pointed, pointed);
+            }
+            let mut reconciled = self.tack.reconciled;
+            let label = format!("{} ({})", tr!("Rapprochées"), counts[2]);
+            if crate::theme::checkbox(ui, &mut reconciled, label).changed() {
+                self.tack.set(Tack::Reconciled, reconciled);
+            }
+        });
+        ui.add_space(6.0);
+        let count = self.exported_count(counts);
+        ui.label(
+            RichText::new(trn!(
+                count,
+                "{} opération à exporter",
+                "{} opérations à exporter"
+            ))
+            .color(muted),
+        );
     }
 
     /// Tous les comptes réunis dans un seul fichier.
@@ -770,6 +848,7 @@ impl ExportForm {
             cheque_as_mode: self.cheque_as_mode,
             group_categories: self.group.then(|| self.group_separator.clone()),
             tack_symbols: self.tack_symbols.clone(),
+            tack: self.tack,
         }
     }
 
@@ -777,6 +856,7 @@ impl ExportForm {
         let mut outcome = Outcome::Keep;
         doc.refresh();
         let width = ui_kit::dialog_width(ctx, 0.7, 800.0, 1100.0);
+        let simple = doc.disable_reconcile;
         crate::dialogs::modal(ctx, "tool_csv").show(ctx, |ui| {
             ui.set_width(width);
             let pal = palette(ui);
@@ -875,6 +955,9 @@ impl ExportForm {
                                     }
                                 }
                             }
+                            ui.add_space(10.0);
+                            let counts = self.tack_counts(doc);
+                            self.tack_choice(ui, counts, simple);
                         });
                         ui_kit::section(ui, right, icon::GEAR_SIX, tr!("Format"), |ui| {
                             let label_width = 170.0;
@@ -936,7 +1019,12 @@ impl ExportForm {
                 let options = self.options();
                 let account = doc.current_account();
                 let visible = doc.visible();
-                let sample: Vec<usize> = visible.iter().take(4).copied().collect();
+                let sample: Vec<usize> = visible
+                    .iter()
+                    .copied()
+                    .filter(|&i| self.tack.shows(account.operations[i].tack))
+                    .take(4)
+                    .collect();
                 ui_kit::section(ui, width, icon::EYE, tr!("Aperçu"), |ui| {
                     if options.fields.is_empty() {
                         ui.label(RichText::new(tr!("Aucune colonne choisie.")).color(pal.muted));
@@ -977,7 +1065,8 @@ impl ExportForm {
                     }
                 });
             });
-            let any = self.fields.iter().any(|(_, on)| *on);
+            let any = self.fields.iter().any(|(_, on)| *on)
+                && self.exported_count(self.tack_counts(doc)) > 0;
             match buttons(ui, &format!("{}  {}", icon::EXPORT, tr!("Exporter…")), any) {
                 Some(true) => self.choose_destination(ui.ctx(), doc),
                 Some(false) => outcome = Outcome::Close,
@@ -1070,6 +1159,12 @@ impl ExportForm {
         let options = self.options();
         let mut written = 0;
         for account in &doc.document.accounts {
+            // Aucune ligne dans l'état choisi : pas de fichier vide.
+            if self.tack != TackFilter::ALL
+                && !account.operations.iter().any(|op| self.tack.shows(op.tack))
+            {
+                continue;
+            }
             let (lines, balances) = bp_core::export::chronology(&doc.document, account);
             let rows = bp_core::export::table(&doc.document, account, &lines, &balances, &options);
             let name =
@@ -1845,5 +1940,15 @@ mod tests {
         assert_eq!(fields.last(), Some(&ExportField::Account));
         form.one_file_per_account = true;
         assert!(!form.options().fields.contains(&ExportField::Account));
+    }
+
+    /// Le total annoncé ne compte que les états cochés.
+    #[test]
+    fn exported_count_follows_the_tack_choice() {
+        let mut form = ExportForm::new();
+        assert_eq!(form.exported_count([3, 2, 40]), 45);
+        form.tack = TackFilter::NOT_RECONCILED;
+        assert_eq!(form.exported_count([3, 2, 40]), 5);
+        assert_eq!(form.options().tack, TackFilter::NOT_RECONCILED);
     }
 }

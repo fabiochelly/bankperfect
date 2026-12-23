@@ -1,6 +1,6 @@
 //! Modifications en masse (ex-scripts `search_replace.py` et `modifygroup.py`).
 
-use crate::model::{Account, Amount, Date, Document, Mode, Operation, Tack};
+use crate::model::{Account, Amount, Date, Document, Mode, Operation, StandardMode, Tack};
 
 /// Remplace `find` par `replacement` dans le tiers et le détail des `lines`.
 /// Sensible à la casse ; un `;` du remplacement devient une espace. Renvoie le
@@ -87,6 +87,19 @@ pub fn amount_contradicts_mode(document: &Document, mode: &Mode, amount: Amount)
         Some(true) => amount.0 > 0,
         Some(false) => amount.0 < 0,
         None => false,
+    }
+}
+
+/// Mode d'une ligne tirée d'une autre (part de ventilation) : `mode`, sauf
+/// s'il contredit le sens de `amount` ; alors « Virement reçu » pour une
+/// recette, « Prélèvement » pour une dépense.
+pub fn mode_for_amount(document: &Document, mode: &Mode, amount: Amount) -> Mode {
+    if !amount_contradicts_mode(document, mode, amount) {
+        mode.clone()
+    } else if amount.is_negative() {
+        Mode::Standard(StandardMode::Prelevement)
+    } else {
+        Mode::Standard(StandardMode::VirementRecu)
     }
 }
 

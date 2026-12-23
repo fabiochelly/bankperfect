@@ -52,7 +52,7 @@ declare class BPOperation
 	function copy_to(self, account: BPAccount | string): BPOperation
 	function sister(self): BPOperation?
 	split_info: SplitInfo?
-	function split(self, parts: { SplitPart }): { BPOperation }
+	function split(self, parts: { SplitPart }, options: { signed: boolean? }?): { BPOperation }
 end
 
 type SplitInfo = { index: number, count: number, total: number?, payee: string }

@@ -618,6 +618,17 @@ fn export_screenshots() {
         h.get_by_label_contains("CSV").click();
         h.run_steps(2);
     });
+    // Sans les lignes rapprochées, en fenêtre étroite.
+    render_sized(
+        "09-export-non-rapprochees",
+        egui::Theme::Light,
+        egui::vec2(1100.0, 720.0),
+        |h| {
+            open_export(h);
+            h.get_by_label_contains("Rapprochées (").click();
+            h.run_steps(3);
+        },
+    );
     render("09-export-tous-les-comptes", egui::Theme::Dark, |h| {
         open_export(h);
         h.get_by_label_contains("Tous les comptes").click();
@@ -914,6 +925,49 @@ fn portfolio_screenshots() {
             portfolio_session(h);
         },
     );
+}
+
+/// Ventilation mêlant recettes et dépenses.
+#[test]
+#[ignore]
+fn split_screenshots() {
+    // Dépense : la pastille de la deuxième part met le signe moins.
+    let expense = |h: &mut Harness<'_, bankperfect::BankPerfectApp>| {
+        h.key_press(egui::Key::ArrowDown);
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(2);
+        h.key_press(egui::Key::F6);
+        h.run_steps(12);
+        h.get_all_by_label_contains("Dépense")
+            .last()
+            .unwrap()
+            .click();
+        h.run_steps(3);
+    };
+    render_sized(
+        "67-ventilation-mixte-petit",
+        egui::Theme::Light,
+        egui::vec2(1100.0, 720.0),
+        expense,
+    );
+    // Salaire : l'impôt saisi en négatif, la première part devient le brut.
+    render("67-ventilation-mixte", egui::Theme::Dark, |h| {
+        h.get_all_by_label_contains("VIR SEPA EMPLOYEUR")
+            .next()
+            .unwrap()
+            .click();
+        h.run_steps(2);
+        h.key_press(egui::Key::F6);
+        h.run_steps(12);
+        let field = h
+            .get_all_by_role(egui::accesskit::Role::TextInput)
+            .last()
+            .unwrap();
+        field.click();
+        h.run_steps(2);
+        h.event(egui::Event::Text("-500".into()));
+        h.run_steps(3);
+    });
 }
 
 /// Transferts et ventilation.

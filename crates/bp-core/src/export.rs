@@ -1,6 +1,7 @@
 //! Exports tableur et QIF (ex-scripts `export_csv.py` et `export_qif.py`).
 //! Le classeur Excel et le CSV partagent le même tableau ([`table`]).
 
+use crate::filter::TackFilter;
 use crate::model::{Account, Amount, Document, Mode, Operation, StandardMode, Tack};
 use crate::tr;
 use crate::view::{SortColumn, running_balances, sorted_order};
@@ -73,6 +74,8 @@ pub struct ExportOptions {
     pub group_categories: Option<String>,
     /// Symboles des états non pointé, pointé, rapproché.
     pub tack_symbols: [String; 3],
+    /// États de pointage exportés ; les autres lignes sont laissées de côté.
+    pub tack: TackFilter,
 }
 
 impl Default for ExportOptions {
@@ -88,6 +91,7 @@ impl Default for ExportOptions {
             cheque_as_mode: false,
             group_categories: None,
             tack_symbols: ["-".into(), "P".into(), "R".into()],
+            tack: TackFilter::ALL,
         }
     }
 }
@@ -120,7 +124,8 @@ pub fn chronology(document: &Document, account: &Account) -> (Vec<usize>, Vec<Am
 }
 
 /// Tableau des `lines` (indices d'opérations) d'un compte. `balances` donne
-/// le solde de chaque opération, indexé comme `account.operations`.
+/// le solde de chaque opération, indexé comme `account.operations` : il reste
+/// celui du compte même si `options.tack` écarte des lignes.
 pub fn table(
     document: &Document,
     account: &Account,
@@ -141,6 +146,9 @@ pub fn table(
     }
     for &i in lines {
         let op = &account.operations[i];
+        if !options.tack.shows(op.tack) {
+            continue;
+        }
         let (category, sub) = category_parts(document, op);
         let cells = fields
             .iter()
@@ -455,6 +463,29 @@ mod tests {
                 [text("Courant"), money(-6250)],
             ]
         );
+    }
+
+    /// Seuls les états cochés sont exportés, dans un compte comme dans tous ;
+    /// le solde reste celui du compte.
+    #[test]
+    fn export_keeps_only_the_chosen_tack_states() {
+        let (mut doc, mut account) = sample();
+        account.operations[0].tack = Tack::Reconciled;
+        let (lines, balances) = chronology(&doc, &account);
+        let options = ExportOptions {
+            fields: vec![ExportField::Payee, ExportField::Balance],
+            header: false,
+            tack: TackFilter::NOT_RECONCILED,
+            ..Default::default()
+        };
+        let expected = [[
+            ExportValue::Text("Dupont".into()),
+            ExportValue::Amount(Amount::from_cents(-6250)),
+        ]];
+        assert_eq!(table(&doc, &account, &lines, &balances, &options), expected);
+        doc.accounts = vec![account];
+        doc.account_order = vec![0];
+        assert_eq!(merged_table(&doc, &options), expected);
     }
 
     /// Le CSV d'un tableau réuni garde la colonne du compte, débarrassée du

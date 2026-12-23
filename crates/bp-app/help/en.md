@@ -58,6 +58,12 @@ Double-click the row, or select it and press `Enter`. Make your changes, then cl
 
 > Made a mistake? `Ctrl+Z` undoes the last action, even a deletion.
 
+### Splitting a transaction
+
+**Transactions › Split transaction…** (`F6`) spreads a transaction over several categories: it is replaced by one row per part. The first part holds the whole amount and decreases as you fill in the others.
+
+A part can go the other way: type its amount with a minus sign, or click **Income** / **Expense** to reverse it. For a salary of 2,000 paid after 500 of tax, enter `-500` on the second row: the first becomes 2,500. Likewise, enter a discount as a negative amount in an expense.
+
 ## Clearing and reconciling
 
 Clearing a transaction means ticking that it does appear on your bank statement. A transaction has three states:
@@ -121,6 +127,10 @@ By default, the balances at the top of the window then cover only the rows shown
 A filter you use often can be kept: **Filters › Save current filter…**. It then appears in the **Filters** menu. **Manage filters…** (`F7`) lets you edit them.
 
 > The 1M, 6M, 1Y, 5Y and All buttons, above the curve, only change the length of time shown by the curves. They do not filter the table.
+
+### Exporting to Excel
+
+**File › Export › Export as spreadsheet (Excel, CSV)…** creates an Excel workbook or a CSV file. Under **Content**, choose the **Rows shown** in the account (with filters applied) or **All accounts**, then tick the clearing states you want: untick **Reconciled**, for example, to export only the transactions not yet reconciled. The number of transactions to export is shown just below.
 
 ## If transactions seem to have disappeared
 

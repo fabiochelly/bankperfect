@@ -127,6 +127,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "Les lignes affichées du compte courant, filtres appliqués.",
         "The rows shown in the current account, with filters applied.",
     ),
+    ("{} opération à exporter", "{} transaction to export"),
+    ("{} opérations à exporter", "{} transactions to export"),
     ("Format", "Format"),
     ("Séparateur", "Separator"),
     ("Symboles de pointage", "Clearing symbols"),
@@ -537,6 +539,24 @@ pub const ENTRIES: &[(&str, &str)] = &[
     (
         "L'opération est remplacée par une ligne par part, chacune avec son détail, sa catégorie et son montant.",
         "The transaction is replaced by one row per part, each with its own memo, category and amount.",
+    ),
+    (
+        "Cette ligne fait partie d'un transfert : la ventiler rompt le lien avec l'autre compte.",
+        "This row is part of a transfer: splitting it breaks the link with the other account.",
+    ),
+    (
+        "Une remise ou un remboursement compris dans le montant ? Saisissez-le avec un signe moins.",
+        "A discount or refund included in the amount? Enter it with a minus sign.",
+    ),
+    (
+        "Un impôt ou des frais retenus sur le montant ? Saisissez-les avec un signe moins.",
+        "Tax or fees withheld from the amount? Enter them with a minus sign.",
+    ),
+    ("Net", "Net"),
+    ("Mettre le reste ici : {}", "Put the remainder here: {}"),
+    (
+        "Cliquez pour changer le sens de cette part",
+        "Click to change the direction of this part",
     ),
     ("Ajouter une part", "Add a part"),
     ("Répartir également", "Split evenly"),

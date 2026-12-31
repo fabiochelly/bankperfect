@@ -73,14 +73,7 @@ pub fn parse_amount_input(text: &str) -> Option<Amount> {
     if cleaned.is_empty() {
         return None;
     }
-    // Seul le dernier point est décimal (« 1.234.56 » → 1234.56).
-    let cleaned = match cleaned.rfind('.') {
-        Some(last) if cleaned.matches('.').count() > 1 => {
-            let (head, tail) = cleaned.split_at(last);
-            format!("{}{tail}", head.replace('.', ""))
-        }
-        _ => cleaned,
-    };
+    let cleaned = strip_extra_dots(&cleaned);
     let body = cleaned.strip_prefix(['-', '+']).unwrap_or(&cleaned);
     if body.chars().any(|c| c.is_ascii_digit())
         && body.chars().all(|c| c.is_ascii_digit() || c == '.')
@@ -93,6 +86,36 @@ pub fn parse_amount_input(text: &str) -> Option<Amount> {
         Value::Int(i) => i.checked_mul(Amount::SCALE).map(Amount),
         _ => None,
     }
+}
+
+/// Dans chaque nombre d'une expression, seul le dernier point est décimal
+/// (« 1.234.56 + 2.50 » → « 1234.56+2.50 »).
+fn strip_extra_dots(expression: &str) -> String {
+    let mut out = String::with_capacity(expression.len());
+    let mut rest = expression;
+    while !rest.is_empty() {
+        let len = rest
+            .find(|c: char| !c.is_ascii_digit() && c != '.')
+            .unwrap_or(rest.len());
+        if len == 0 {
+            let ch = rest.chars().next().expect("non vide");
+            out.push(ch);
+            rest = &rest[ch.len_utf8()..];
+            continue;
+        }
+        let (segment, tail) = rest.split_at(len);
+        if segment.matches('.').count() > 1
+            && let Some(last) = segment.rfind('.')
+        {
+            let (head, dec) = segment.split_at(last);
+            out.push_str(&head.replace('.', ""));
+            out.push_str(dec);
+        } else {
+            out.push_str(segment);
+        }
+        rest = tail;
+    }
+    out
 }
 
 fn legacy_category(value: &PyValue) -> Result<Option<u32>, LegacyError> {
@@ -1658,6 +1681,9 @@ mod tests {
         assert_eq!(parse_amount_input("1200/12"), Some(eur(10_000)));
         assert_eq!(parse_amount_input("100/3"), Some(Amount(333_333)));
         assert_eq!(parse_amount_input("45*2+10,5"), Some(eur(10_050)));
+        assert_eq!(parse_amount_input("12,50 + 7,50"), Some(eur(2_000)));
+        assert_eq!(parse_amount_input("10.5 + 20.5"), Some(eur(3_100)));
+        assert_eq!(parse_amount_input("1.234,56 + 2,50"), Some(eur(123_706)));
         assert_eq!(parse_amount_input(""), None);
         assert_eq!(parse_amount_input("abc"), None);
         assert_eq!(parse_amount_input("1/0"), None);
@@ -1673,6 +1699,7 @@ mod tests {
             assert_eq!(parse_amount_input("1,234,567"), Some(eur(123_456_700)));
             assert_eq!(parse_amount_input("-12.5"), Some(eur(-1_250)));
             assert_eq!(parse_amount_input("1,200/12"), Some(eur(10_000)));
+            assert_eq!(parse_amount_input("1,234.56 + 2.50"), Some(eur(123_706)));
         });
         // En français, la virgule reste décimale.
         with_lang(Lang::Fr, || {

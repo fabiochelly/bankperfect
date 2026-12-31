@@ -42,7 +42,7 @@ Binaries are published on the [Releases](https://github.com/fabiochelly/bankperf
 | --- | --- |
 | Windows | `windows-x86_64.zip` archive from the latest release, to extract (winget package awaiting validation) |
 | macOS | `brew install --cask fabiochelly/bankperfect/bankperfect` |
-| Linux | `linux-x86_64.tar.gz` archive from the latest release, then `./install.sh` (AUR package coming) |
+| Linux | `linux-x86_64.tar.gz` archive from the latest release, then `./install.sh`; on Arch Linux: `yay -S bankperfect-bin` (AUR package [`bankperfect-bin`](https://aur.archlinux.org/packages/bankperfect-bin)) |
 
 On Linux, `install.sh` installs BankPerfect for the current user (in `~/.local`) with its application menu entry, its icons and the association with `.bp` files; `./install.sh --uninstall` removes it. From the repository, after `cargo build --release`, run `packaging/linux/install.sh`.
 
